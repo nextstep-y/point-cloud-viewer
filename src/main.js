@@ -777,9 +777,13 @@ function renderSurfaceExport(layer){
   link.href=layer.surfaceDownload.url;
   link.download=layer.surfaceDownload.fileName;
   const points=layer.totalCount.toLocaleString(),faces=layer.count.toLocaleString();
-  $('#surfaceStats').textContent=$('#uiLanguage').value==='en'
-    ? `${points} points · ${faces} triangles`
-    : `${points} จุด · ${faces} สามเหลี่ยม`;
+  const {maxEdge,omittedFaces}=layer.surfaceDownload;
+  const english=$('#uiLanguage').value==='en';
+  const geometry=english?`${points} points · ${faces} triangles`:`${points} จุด · ${faces} สามเหลี่ยม`;
+  const filter=maxEdge===null?(english?'Continuous TIN':'TIN ต่อเนื่อง'):
+    english?`Edge limit ${maxEdge} m · ${omittedFaces.toLocaleString()} triangles omitted`:
+      `ขอบสูงสุด ${maxEdge} ม. · ตัดออก ${omittedFaces.toLocaleString()} สามเหลี่ยม`;
+  $('#surfaceStats').textContent=`${geometry} · ${filter}`;
 }
 function renderDxfDetails(layer){const groups=layer.object.userData.cadLayers||[];if(groups[0])$('#dxfColor').value=groups[0].userData.color||'#ff6b5d';$('#dxfLayerList').innerHTML=groups.map((g,i)=>`<div class="dxf-layer-row"><button data-dxf-visible="${i}" class="dxf-eye ${g.visible?'on':''}">${g.visible?'●':'○'}</button><button data-dxf-focus="${i}" class="dxf-layer-name"><b>${escapeHtml(g.name)}</b><span>${g.userData.entityCount} entities</span></button><input data-dxf-color="${i}" type="color" value="${g.userData.color||'#ff6b5d'}"></div>`).join('');$('#dxfLayerList').querySelectorAll('[data-dxf-visible]').forEach(b=>b.addEventListener('click',()=>{const g=groups[+b.dataset.dxfVisible];g.visible=!g.visible;renderDxfDetails(layer);invalidate()}));$('#dxfLayerList').querySelectorAll('[data-dxf-focus]').forEach(b=>b.addEventListener('click',()=>fitBox(new THREE.Box3().setFromObject(groups[+b.dataset.dxfFocus]))));$('#dxfLayerList').querySelectorAll('[data-dxf-color]').forEach(input=>input.addEventListener('input',()=>setDxfGroupColor(groups[+input.dataset.dxfColor],input.value)));}
 function setDxfGroupColor(group,color){group.userData.color=color;group.traverse(o=>{if(o.userData?.dxfEntity){o.userData.baseColor=color;o.material.color.set(o===state.selectedEntity?'#fff06a':color)}});invalidate()}
@@ -1188,7 +1192,7 @@ function showClassificationPreview(name, {positions, classes, anchor, inScope, s
   return layer;
 }
 
-function showCreatedSurface({name,fileName,positions,indices,file,sourceLayerId}){
+function showCreatedSurface({name,fileName,positions,indices,file,sourceLayerId,maxEdge,omittedFaces}){
   const anchor=new THREE.Vector3(positions[0],positions[1],positions[2]);
   const local=new Float32Array(positions.length);
   for(let i=0;i<positions.length;i+=3){
@@ -1202,7 +1206,7 @@ function showCreatedSurface({name,fileName,positions,indices,file,sourceLayerId}
   const url=URL.createObjectURL(file);
   if(sourceLayer)sourceLayer.object.visible=false;
   addLayer(name,{object:mesh,anchor,type:'mesh',isSurface:true,surfaceName:name,
-    count:indices.length/3,totalCount:positions.length/3,surfaceDownload:{url,fileName}});
+    count:indices.length/3,totalCount:positions.length/3,surfaceDownload:{url,fileName,maxEdge,omittedFaces}});
   fitLayer(selected());
   selectWorkspaceTab($('#layersTab'));
 }

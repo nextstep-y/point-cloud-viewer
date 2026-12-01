@@ -67,13 +67,20 @@ export function setupClassification({readMasks, showPreview, palette,getSelected
         <a id="classifyDownloadSelected" class="secondary" hidden download data-en="Download selected LAS">ดาวน์โหลด LAS คลาสที่เลือก</a>
         <button id="classifyExportSurface" class="secondary" type="button" data-en="Create Surface">สร้าง Surface</button>
         <a id="classifyDownload" class="secondary" hidden download data-en="Download full LAS">ดาวน์โหลด LAS ทั้งไฟล์</a>
-        <details class="classification-surface">
+        <details class="classification-surface" open>
           <summary data-en="TIN Surface settings">ตั้งค่า TIN Surface</summary>
           <fieldset id="classifySurfaceInputs">
             <p class="classification-help" data-en="The TIN uses the classes enabled on the selected LAS layer. For existing ground, enable Ground only.">สร้าง TIN จากคลาสที่เปิดอยู่ในชั้น LAS ที่เลือก สำหรับ Existing Ground ให้เปิดเฉพาะ Ground</p>
+            <label><span data-en="TIN connectivity">การเชื่อมต่อ TIN</span>
+              <select id="classifySurfaceConnectivity">
+                <option value="limited" data-en="Limit triangle edge length">จำกัดความยาวขอบ</option>
+                <option value="continuous" data-en="Continuous TIN">TIN ต่อเนื่อง</option>
+              </select>
+            </label>
+            <p class="classification-help" id="classifyContinuousHint" hidden data-en="Continuous TIN can interpolate across areas without measured points.">TIN ต่อเนื่องอาจคำนวณระดับพาดผ่านพื้นที่ที่ไม่มีจุดวัด</p>
             <div class="classification-settings">
               <label><span data-en="Point grid spacing (m)">ระยะกริดจุด (ม.)</span><input id="classifySurfaceCell" type="number" min=".1" max="20" step="any" value="1"></label>
-              <label><span data-en="Maximum triangle edge (m)">ขอบสามเหลี่ยมสูงสุด (ม.)</span><input id="classifySurfaceEdge" type="number" min=".15" max="100" step="any" value="3"></label>
+              <label id="classifySurfaceEdgeRow"><span data-en="Maximum triangle edge (m)">ขอบสามเหลี่ยมสูงสุด (ม.)</span><input id="classifySurfaceEdge" type="number" min=".15" max="100" step="any" value="3"></label>
             </div>
           </fieldset>
         </details>
@@ -366,11 +373,13 @@ export function setupClassification({readMasks, showPreview, palette,getSelected
     const base=kind==='selected'||isSurface?selectedExport:output;
     let surface;
     if(isSurface){
-      surface={cellSize:get('SurfaceCell').valueAsNumber,maxEdge:get('SurfaceEdge').valueAsNumber};
-      if(!Number.isFinite(surface.cellSize)||!Number.isFinite(surface.maxEdge)||
-          !get('SurfaceCell').checkValidity()||!get('SurfaceEdge').checkValidity()){
-        showStatus('ตรวจค่าระยะกริดและขอบสามเหลี่ยมในตั้งค่า LandXML',
-          'Check grid spacing and maximum triangle edge in LandXML settings.',true);
+      const cell=get('SurfaceCell'),edge=get('SurfaceEdge');
+      const continuous=get('SurfaceConnectivity').value==='continuous';
+      surface={cellSize:cell.valueAsNumber,maxEdge:continuous?null:edge.valueAsNumber};
+      if(!Number.isFinite(surface.cellSize)||!cell.checkValidity()||
+          (!continuous&&(!Number.isFinite(surface.maxEdge)||!edge.checkValidity()))){
+        showStatus('ตรวจค่าระยะกริดและขอบสามเหลี่ยมในตั้งค่า TIN Surface',
+          'Check grid spacing and maximum triangle edge in TIN Surface settings.',true);
         return;
       }
       showStatus('กำลังเตรียม Surface จากคลาสที่เปิดอยู่…','Preparing Surface from visible classes…');
@@ -457,6 +466,12 @@ export function setupClassification({readMasks, showPreview, palette,getSelected
   get('Save').addEventListener('click',()=>void run('full'));
   get('ExportSelected').addEventListener('click',()=>void run('selected'));
   get('ExportSurface').addEventListener('click',()=>void run('landxml'));
+  get('SurfaceConnectivity').addEventListener('change',event=>{
+    const continuous=event.target.value==='continuous';
+    get('SurfaceEdgeRow').hidden=continuous;
+    get('SurfaceEdge').disabled=continuous;
+    get('ContinuousHint').hidden=!continuous;
+  });
   get('UseReference').addEventListener('change',updateMode);
   updateMode();
   get('Cancel').addEventListener('click',() => {

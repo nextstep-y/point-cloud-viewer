@@ -9,7 +9,7 @@ const xmlAttribute = value => value.replace(/[&<>"']/g,char=>({
 
 export async function createLandXmlSurface(input,{cellSize,maxEdge},{progress=()=>{},signal}={}) {
   if (!(Number.isFinite(cellSize)&&cellSize>=.1&&cellSize<=20&&
-        Number.isFinite(maxEdge)&&maxEdge>=.15&&maxEdge<=100)) {
+        (maxEdge===null||(Number.isFinite(maxEdge)&&maxEdge>=.15&&maxEdge<=100)))) {
     throw new Error('Use a grid spacing of 0.1–20 m and a maximum edge of 0.15–100 m.');
   }
 
@@ -47,7 +47,7 @@ export async function createLandXmlSurface(input,{cellSize,maxEdge},{progress=()
   const faces=[];
   const vertexIndices=new Uint32Array(triangles.length);
   let count=0,area=0;
-  const limit=maxEdge**2;
+  const limit=maxEdge===null?Infinity:maxEdge**2;
   const length=(a,b)=>(xy[2*a]-xy[2*b])**2+(xy[2*a+1]-xy[2*b+1])**2;
   for(let i=0;i<triangles.length;i+=3){
     const a=triangles[i],b=triangles[i+1],c=triangles[i+2];
@@ -77,8 +77,8 @@ export async function createLandXmlSurface(input,{cellSize,maxEdge},{progress=()
   const [date,time]=new Date().toISOString().slice(0,19).split('T');
   const base=input.source.name.replace(/\.las$/i,'');
   const groundOnly=codes.size===1&&codes.has(2);
-  const name=`${base} · ${groundOnly?'Ground Surface':'TIN Surface'}`;
-  const fileName=`${base}-${groundOnly?'ground-':''}surface.xml`;
+  const name=`${base} · ${groundOnly?'Ground Surface':'TIN Surface'}${maxEdge===null?' · Continuous':''}`;
+  const fileName=`${base}-${groundOnly?'ground-':''}surface${maxEdge===null?'-continuous':''}.xml`;
   const surface=xmlAttribute(name);
   const file=new Blob([
     '<?xml version="1.0" encoding="UTF-8"?>\n',
@@ -89,5 +89,6 @@ export async function createLandXmlSurface(input,{cellSize,maxEdge},{progress=()
     `<Surfaces><Surface name="${surface}"><Definition surfType="TIN" area2DSurf="${area.toFixed(6)}" elevMin="${low.toFixed(6)}" elevMax="${high.toFixed(6)}"><Pnts>\n`,
     new Blob(points),'</Pnts><Faces>\n',new Blob(faces),'</Faces></Definition></Surface></Surfaces>\n</LandXML>\n',
   ],{type:'application/octet-stream'});
-  return {file,result:{name,fileName,positions,indices:vertexIndices.subarray(0,3*faces.length)}};
+  return {file,result:{name,fileName,positions,indices:vertexIndices.subarray(0,3*faces.length),
+    maxEdge,omittedFaces:triangles.length/3-faces.length}};
 }
