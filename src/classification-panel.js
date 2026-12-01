@@ -15,7 +15,7 @@ function defaultRole(name) {
   return known[name.toUpperCase()] || 'skip';
 }
 
-export function setupClassification({readMasks, showPreview, palette,getSelectedFile,openTab,getVisibleCodes,focusPreview}) {
+export function setupClassification({readMasks, showPreview, palette,getSelectedFile,openTab,getSelectedExport,focusPreview}) {
   const dialog = document.createElement('section');
   dialog.className = 'classification-dialog classification-docked';
   dialog.setAttribute('aria-labelledby','classifyTitle');
@@ -50,10 +50,6 @@ export function setupClassification({readMasks, showPreview, palette,getSelected
             </div>
           </details>
         </fieldset>
-        <div class="classification-status">
-          <p id="classifyStatus" role="status" aria-live="polite"></p>
-          <progress id="classifyProgress" max="1" hidden></progress>
-        </div>
         <div id="classifyResult" hidden>
           <p id="classifySummary"></p>
           <details>
@@ -69,7 +65,11 @@ export function setupClassification({readMasks, showPreview, palette,getSelected
         <button id="classifySave" class="secondary" type="button" hidden data-en="Save full LAS">บันทึก LAS ทั้งไฟล์</button>
         <button id="classifyExportSelected" class="secondary" type="button" hidden data-en="Export visible classes">Export คลาสที่เปิดอยู่</button>
         <a id="classifyDownloadSelected" class="secondary" hidden download data-en="Download selected LAS">ดาวน์โหลด LAS คลาสที่เลือก</a>
-        <a id="classifyDownload" class="secondary" hidden download data-en="Download LAS">ดาวน์โหลด LAS</a>
+        <a id="classifyDownload" class="secondary" hidden download data-en="Download full LAS">ดาวน์โหลด LAS ทั้งไฟล์</a>
+        <div class="classification-status">
+          <p id="classifyStatus" role="status" aria-live="polite"></p>
+          <progress id="classifyProgress" max="1" hidden></progress>
+        </div>
       </footer>
     </form>`;
   document.querySelector('#classifyPanelHost').append(dialog);
@@ -98,6 +98,7 @@ export function setupClassification({readMasks, showPreview, palette,getSelected
     if(!focusPreview(result.previewLayer)){
       result.previewLayer=showPreview(result.name,result.result,{source:result.source,reference:result.reference,groundOnly:result.groundOnly,settings:result.settings,masks:result.masks});
     }
+    syncExportAction();
   }
 
   function renderResult() {
@@ -220,6 +221,9 @@ export function setupClassification({readMasks, showPreview, palette,getSelected
       else if (data.phase === 'ground') showStatus(
         `กำลังอ่าน Ground · ${num(data.done)} / ${num(data.total)} จุด`,
         `Reading Ground · ${num(data.done)} / ${num(data.total)} points`);
+      else if(exportKind==='selected')showStatus(
+        `กำลังเตรียม LAS · ${num(data.done)} / ${num(data.total)} จุด`,
+        `Preparing LAS · ${num(data.done)} / ${num(data.total)} points`);
       else showStatus(`กำลังจำแนก · ${num(data.done)} / ${num(data.total)} จุด`,
         `Classifying · ${num(data.done)} / ${num(data.total)} points`);
       return;
@@ -230,8 +234,6 @@ export function setupClassification({readMasks, showPreview, palette,getSelected
       const name=data.savedName||selectedName(job.source);
       const count=num(data.result.exportedCount);
       const link=get('DownloadSelected');
-      const previousUrl=link.getAttribute('href');
-      if(previousUrl)setTimeout(()=>URL.revokeObjectURL(previousUrl),60_000);
       if(data.file){
         link.href=URL.createObjectURL(data.file);
         link.download=name;
@@ -239,21 +241,19 @@ export function setupClassification({readMasks, showPreview, palette,getSelected
         showStatus(`เตรียม LAS แล้ว ${count} จุด · กดดาวน์โหลด LAS คลาสที่เลือก`,
           `LAS ready · ${count} points · Click Download selected LAS`);
       }else{
-        link.removeAttribute('href');
-        link.hidden=true;
         showStatus(`บันทึก ${name} แล้ว · ${count} จุด`,`Saved ${name} · ${count} points`);
       }
       return;
     }
     if (data.type === 'done') {
       const previousPreview=exportKind==='full'?output?.previewLayer:null;
+      clearSelectedDownload();
       disposeOutput();
       const name = data.savedName || resultName(job.source);
       output = {...data,...job,name,previewLayer:previousPreview, url:data.file ? URL.createObjectURL(data.file) : null};
       const link = get('Download');
       link.hidden = !output.url;
       get('Save').hidden = !data.previewOnly;
-      get('ExportSelected').hidden=false;
       if (output.url) {
         link.href = output.url;
         link.download = name;
@@ -269,6 +269,8 @@ export function setupClassification({readMasks, showPreview, palette,getSelected
       if(!previousPreview&&!document.querySelector('#classifyTools').hidden)previewResult(output);
     } else if (data.type === 'cancelled') {
       showStatus('ยกเลิกการจำแนกแล้ว','Classification cancelled.');
+    } else if(exportKind==='selected'){
+      showStatus(`Export LAS ไม่สำเร็จ · ${data.message}`,`LAS export failed · ${data.message}`,true);
     } else {
       showStatus(`จำแนกไม่สำเร็จ · ${data.message}`,`Classification failed · ${data.message}`,true);
     }
@@ -311,32 +313,56 @@ export function setupClassification({readMasks, showPreview, palette,getSelected
     busy(Boolean(worker));
   }
 
+  function clearSelectedDownload() {
+    const link=get('DownloadSelected');
+    const oldUrl=link.getAttribute('href');
+    if(oldUrl)setTimeout(()=>URL.revokeObjectURL(oldUrl),60_000);
+    link.removeAttribute('href');
+    link.hidden=true;
+  }
+
+  function syncExportAction() {
+    // Keep the action available when the tab has a prior result so it can
+    // explain how to restore the correct selection.
+    get('ExportSelected').hidden=!(getSelectedExport()||output);
+  }
+
   async function run(kind) {
     const saving=Boolean(kind);
     if(worker||choosingDestination||(!saving&&usesReference()&&(reading||invalidDxf)))return;
-    const exportCodes=kind==='selected'?getVisibleCodes(output?.previewLayer):null;
-    if(kind==='selected'&&!exportCodes?.length){
-      showStatus('เปิดผลจำแนกและเลือกอย่างน้อยหนึ่งคลาสก่อน Export','Open the result and show at least one class before exporting.',true);
-      return;
+    const selectedExport=kind==='selected'?getSelectedExport():null;
+    const base=kind==='selected'?selectedExport:output;
+    if(kind==='selected'){
+      clearSelectedDownload();
+      if(!selectedExport){
+        showStatus('เลือกชั้น Point Cloud LAS หรือผล Classify ในรายการชั้นข้อมูลก่อน',
+          'Select a LAS layer or classification preview from the layer list first.',true);
+        return;
+      }
+      if(!selectedExport.exportCodes.length){
+        showStatus('เปิดอย่างน้อยหนึ่งคลาสในตัวกรองก่อน Export','Show at least one class before exporting.',true);
+        return;
+      }
     }
-    const source=saving?output.source:currentSource;
-    const reference=saving?output.reference:usesReference()?get('Ground').files[0]:null;
+    const source=saving?base?.source:currentSource;
+    const reference=saving?base?.reference:usesReference()?get('Ground').files[0]:null;
     if(!source){
       showStatus('เลือกไฟล์ LAS ต้นฉบับก่อน','Select a source LAS file first.',true);
       get('Source').focus();
       return;
     }
     if(!saving&&usesReference()&&!get('Form').reportValidity())return;
-    const direct=canSaveDirect&&(kind==='full'||get('Direct').checked||(kind==='selected'&&source.size>256*1024**2));
+    const direct=canSaveDirect&&(kind==='full'||get('Direct').checked);
+    if(kind==='selected')showStatus('กำลังเตรียม LAS สำหรับคลาสที่เปิดอยู่…','Preparing LAS for visible classes…');
     let destination;
     if(direct){
       choosingDestination=true;
-      get('Run').disabled=get('Save').disabled=true;
+      get('Run').disabled=get('Save').disabled=get('ExportSelected').disabled=true;
       try {
         destination=await chooseDestination(source,reference,kind==='selected');
       } catch(error) {
-        if(error.name!=='AbortError')showStatus(
-          `เลือกไฟล์ปลายทางไม่สำเร็จ · ${error.message}`,`Could not open output file · ${error.message}`,true);
+        if(error.name==='AbortError')showStatus('ยกเลิกการเลือกไฟล์ปลายทาง','Save location selection cancelled.');
+        else showStatus(`เลือกไฟล์ปลายทางไม่สำเร็จ · ${error.message}`,`Could not open output file · ${error.message}`,true);
         return;
       } finally {
         choosingDestination=false;
@@ -349,13 +375,18 @@ export function setupClassification({readMasks, showPreview, palette,getSelected
         if(select.value!=='skip') (masks[select.value]??=[]).push(...groups.get(select.dataset.layer));
       }
     }
-    const groundOnly=saving?output.groundOnly:get('GroundOnly').checked;
-    const settings=saving?output.settings:{cell:+get('Cell').value,tolerance:+get('Tolerance').value,radius:+get('Radius').value};
+    const groundOnly=saving?base.groundOnly:get('GroundOnly').checked;
+    const settings=saving?base.settings:{cell:+get('Cell').value,tolerance:+get('Tolerance').value,radius:+get('Radius').value};
     exportKind=kind;
-    job={source,reference,groundOnly,settings,masks:saving?output.masks:masks,exportCodes,
-      ...(kind==='selected'?{previewLimit:1}:{})};
+    job=selectedExport?{...selectedExport,previewLimit:1}:
+      {source,reference,groundOnly,settings,masks:saving?base.masks:masks};
     const previewOnly=!saving&&!reference&&!direct&&source.size>256*1024**2;
-    worker = new Worker(new URL('./classification-worker.js',import.meta.url),{type:'module'});
+    try {
+      worker = new Worker(new URL('./classification-worker.js',import.meta.url),{type:'module'});
+    } catch(error) {
+      onMessage({data:{type:'error',message:error.message}});
+      return;
+    }
     const activeWorker = worker;
     const onFailure = () => {
       activeWorker.terminate();
@@ -371,8 +402,13 @@ export function setupClassification({readMasks, showPreview, palette,getSelected
       }
     };
     busy(true);
-    showStatus('กำลังเริ่มจำแนก…','Starting classification…');
-    worker.postMessage({type:'run',destination,previewOnly,input:job});
+    if(!selectedExport)showStatus('กำลังเริ่มจำแนก…','Starting classification…');
+    try {
+      worker.postMessage({type:'run',destination,previewOnly,editOnly:job.editOnly,input:job});
+    } catch(error) {
+      activeWorker.terminate();
+      onMessage({data:{type:'error',message:error.message}});
+    }
   }
   get('Form').addEventListener('submit',event=>{event.preventDefault();void run();});
   get('Save').addEventListener('click',()=>void run('full'));
@@ -399,6 +435,7 @@ export function setupClassification({readMasks, showPreview, palette,getSelected
     if(selected&&selected!==layerSource)get('Source').value='';
     if(selected||!output)layerSource=selected;
     syncSource();
+    syncExportAction();
   }
   document.querySelector('#classifyTab').addEventListener('click',syncViewerSource);
   const summary=document.querySelector('#classifyTools');

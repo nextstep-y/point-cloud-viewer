@@ -361,10 +361,12 @@ function keepPoint(stats, view, i, target, x, y, z) {
   stats.count++;
 }
 
-export async function exportEditedLas({source,pointEdits}, {write,patchHeader,progress=()=>{},signal}) {
+export async function exportEditedLas({source,pointEdits=[],exportCodes}, {write,patchHeader,progress=()=>{},signal}) {
   const edits=preparePointEdits(pointEdits);
   const target=await readLas(source);
   assertCompactLasSupported(target);
+  const classes=exportCodes?new Set(exportCodes):null;
+  const tagOffset=classes?(await extraDimensions(target)).tagOffset:undefined;
   const header=target.file.slice(0,target.start);
   const kept=createSubsetStats();
   await write(header);
@@ -372,6 +374,12 @@ export async function exportEditedLas({source,pointEdits}, {write,patchHeader,pr
     const bytes=new Uint8Array(data);
     let output=0;
     for (let i=0;i<bytes.length;i+=target.stride) {
+      if(classes){
+        const code=tagOffset!==undefined&&view.getUint8(i+tagOffset)===1
+          ? POSSIBLE_STOCKPILE
+          : pointClass(view,i,target);
+        if(!classes.has(code))continue;
+      }
       const x=xyz(view,i,0,target),y=xyz(view,i,1,target),z=xyz(view,i,2,target);
       if (isPointDeleted(edits,x,y,z)) continue;
       keepPoint(kept,view,i,target,x,y,z);
@@ -381,7 +389,7 @@ export async function exportEditedLas({source,pointEdits}, {write,patchHeader,pr
     if(output)await write(bytes.subarray(0,output));
     progress({phase:'target',done:Math.min(target.count,first+BATCH),total:target.count});
   }
-  if(!kept.count)throw new Error('No points remain to export.');
+  if(!kept.count)throw new Error(classes?'No points match the selected classes.':'No points remain to export.');
   signal?.throwIfAborted();
   await patchHeader(await subsetHeader(header,kept.count,kept.returns,kept.min,kept.max));
   return {exportedCount:kept.count,total:target.count};

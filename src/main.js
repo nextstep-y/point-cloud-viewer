@@ -1199,10 +1199,16 @@ refreshClassifySource=setupClassification({
   readMasks:readClassificationMasks,showPreview:showClassificationPreview,palette:classPalette,
   getSelectedFile:()=>selected()?.sourceFile,
   openTab:()=>selectWorkspaceTab($('#classifyTab')),
-  getVisibleCodes:layer=>{
-    if(!layer||selected()!==layer)return null;
-    const filter=getClassFilter(layer);
-    return filter?[...filter.counts.keys()].filter(code=>!filter.hidden.has(code)):null;
+  getSelectedExport:()=>{
+    const layer=selected(),filter=getClassFilter(layer);
+    if(!filter||!(layer.classificationJob||layer.sourceFile))return null;
+    return {
+      ...layer.classificationJob,
+      source:layer.classificationJob?.source||layer.sourceFile,
+      editOnly:!layer.classificationJob,
+      pointEdits:layer.pointEdits?.slice(),
+      exportCodes:[...filter.counts.keys()].filter(code=>!filter.hidden.has(code)),
+    };
   },
   focusPreview:layer=>{
     if(!state.layers.includes(layer))return false;
