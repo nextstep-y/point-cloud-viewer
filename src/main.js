@@ -1211,5 +1211,4 @@ refreshClassifySource=setupClassification({
     fitLayer(layer);
     return true;
   },
-  download:downloadBlob,
 });

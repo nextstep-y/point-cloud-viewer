@@ -4,6 +4,8 @@ let controller = null;
 let closeRequested = false;
 const storagePrefix = 'survey-cloud-classification-';
 const temporaryLifetime = 24 * 60 * 60 * 1000;
+const binaryType = 'application/octet-stream';
+const memoryDownloadLimit = 64 * 1024 ** 2;
 
 async function expiredExports(directory) {
   const expiresBefore = Date.now() - temporaryLifetime;
@@ -35,7 +37,7 @@ self.onmessage = async ({data}) => {
       // Large automatic jobs can classify before the user chooses where to save.
     } else if (data.destination) {
       stream = await data.destination.createWritable();
-    } else {
+    } else if (data.input.source.size > memoryDownloadLimit) {
       try {
         directory = await navigator.storage.getDirectory();
         await expiredExports(directory).catch(() => {});
@@ -68,10 +70,24 @@ self.onmessage = async ({data}) => {
       committed = true;
     }
     if (!data.destination) signal.throwIfAborted();
-    const file = data.destination || data.previewOnly
-      ? null
-      : stream ? await (await directory.getFileHandle(name)).getFile() : new Blob(buffers, {type:'application/octet-stream'});
-    self.postMessage({type:'done', file, previewOnly:data.previewOnly, savedName:data.destination?.name, storageKey:stream ? name : null, result},
+    let file, storageKey;
+    if (!data.destination && !data.previewOnly) {
+      if (!stream) {
+        file = new Blob(buffers, {type:binaryType});
+      } else {
+        const stored = await (await directory.getFileHandle(name)).getFile();
+        if (stored.size <= memoryDownloadLimit) {
+          // Keep small downloads independent of the worker's on-disk file handle.
+          file = new Blob([await stored.arrayBuffer()], {type:binaryType});
+          await directory.removeEntry(name).catch(() => {});
+        } else {
+          file = stored.slice(0,stored.size,binaryType);
+          storageKey = name;
+        }
+      }
+    }
+    if (!data.destination) signal.throwIfAborted();
+    self.postMessage({type:'done', file, previewOnly:data.previewOnly, savedName:data.destination?.name, storageKey, result},
       result.positions ? [result.positions.buffer,result.classes.buffer] : []);
     reported = true;
   } catch (error) {

@@ -15,7 +15,7 @@ function defaultRole(name) {
   return known[name.toUpperCase()] || 'skip';
 }
 
-export function setupClassification({readMasks, showPreview, palette,getSelectedFile,openTab,getVisibleCodes,focusPreview,download}) {
+export function setupClassification({readMasks, showPreview, palette,getSelectedFile,openTab,getVisibleCodes,focusPreview}) {
   const dialog = document.createElement('section');
   dialog.className = 'classification-dialog classification-docked';
   dialog.setAttribute('aria-labelledby','classifyTitle');
@@ -68,6 +68,7 @@ export function setupClassification({readMasks, showPreview, palette,getSelected
         <button id="classifyPreview" class="secondary" type="button" hidden data-en="Zoom to result">ซูมไปยังผลจำแนก</button>
         <button id="classifySave" class="secondary" type="button" hidden data-en="Save full LAS">บันทึก LAS ทั้งไฟล์</button>
         <button id="classifyExportSelected" class="secondary" type="button" hidden data-en="Export visible classes">Export คลาสที่เปิดอยู่</button>
+        <a id="classifyDownloadSelected" class="secondary" hidden download data-en="Download selected LAS">ดาวน์โหลด LAS คลาสที่เลือก</a>
         <a id="classifyDownload" class="secondary" hidden download data-en="Download LAS">ดาวน์โหลด LAS</a>
       </footer>
     </form>`;
@@ -227,9 +228,21 @@ export function setupClassification({readMasks, showPreview, palette,getSelected
     busy(false);
     if(data.type==='done'&&exportKind==='selected'){
       const name=data.savedName||selectedName(job.source);
-      if(data.file)download(data.file,name);
-      showStatus(`Export แล้ว ${num(data.result.exportedCount)} จุด · ${name}`,
-        `Exported ${num(data.result.exportedCount)} points · ${name}`);
+      const count=num(data.result.exportedCount);
+      const link=get('DownloadSelected');
+      const previousUrl=link.getAttribute('href');
+      if(previousUrl)setTimeout(()=>URL.revokeObjectURL(previousUrl),60_000);
+      if(data.file){
+        link.href=URL.createObjectURL(data.file);
+        link.download=name;
+        link.hidden=false;
+        showStatus(`เตรียม LAS แล้ว ${count} จุด · กดดาวน์โหลด LAS คลาสที่เลือก`,
+          `LAS ready · ${count} points · Click Download selected LAS`);
+      }else{
+        link.removeAttribute('href');
+        link.hidden=true;
+        showStatus(`บันทึก ${name} แล้ว · ${count} จุด`,`Saved ${name} · ${count} points`);
+      }
       return;
     }
     if (data.type === 'done') {
