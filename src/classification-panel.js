@@ -15,7 +15,7 @@ function defaultRole(name) {
   return known[name.toUpperCase()] || 'skip';
 }
 
-export function setupClassification({readMasks, showPreview, palette,getSelectedFile,openTab,getSelectedExport,focusPreview}) {
+export function setupClassification({readMasks, showPreview, palette,getSelectedFile,openTab,getSelectedExport,focusPreview,showSurface}) {
   const dialog = document.createElement('section');
   dialog.className = 'classification-dialog classification-docked';
   dialog.setAttribute('aria-labelledby','classifyTitle');
@@ -65,14 +65,14 @@ export function setupClassification({readMasks, showPreview, palette,getSelected
         <button id="classifySave" class="secondary" type="button" hidden data-en="Save full LAS">บันทึก LAS ทั้งไฟล์</button>
         <button id="classifyExportSelected" class="secondary" type="button" hidden data-en="Export visible classes">Export คลาสที่เปิดอยู่</button>
         <a id="classifyDownloadSelected" class="secondary" hidden download data-en="Download selected LAS">ดาวน์โหลด LAS คลาสที่เลือก</a>
-        <button id="classifyExportSurface" class="secondary" type="button" data-en="Export Ground LandXML">Export Ground LandXML</button>
-        <a id="classifyDownloadSurface" class="secondary" hidden download data-en="Download Ground LandXML">ดาวน์โหลด Ground LandXML</a>
+        <button id="classifyExportSurface" class="secondary" type="button" data-en="Create Surface">สร้าง Surface</button>
         <a id="classifyDownload" class="secondary" hidden download data-en="Download full LAS">ดาวน์โหลด LAS ทั้งไฟล์</a>
         <details class="classification-surface">
-          <summary data-en="LandXML surface settings">ตั้งค่า Ground Surface · LandXML</summary>
+          <summary data-en="TIN Surface settings">ตั้งค่า TIN Surface</summary>
           <fieldset id="classifySurfaceInputs">
+            <p class="classification-help" data-en="The TIN uses the classes enabled on the selected LAS layer. For existing ground, enable Ground only.">สร้าง TIN จากคลาสที่เปิดอยู่ในชั้น LAS ที่เลือก สำหรับ Existing Ground ให้เปิดเฉพาะ Ground</p>
             <div class="classification-settings">
-              <label><span data-en="Ground grid spacing (m)">ระยะกริด Ground (ม.)</span><input id="classifySurfaceCell" type="number" min=".1" max="20" step="any" value="1"></label>
+              <label><span data-en="Point grid spacing (m)">ระยะกริดจุด (ม.)</span><input id="classifySurfaceCell" type="number" min=".1" max="20" step="any" value="1"></label>
               <label><span data-en="Maximum triangle edge (m)">ขอบสามเหลี่ยมสูงสุด (ม.)</span><input id="classifySurfaceEdge" type="number" min=".15" max="100" step="any" value="3"></label>
             </div>
           </fieldset>
@@ -236,8 +236,8 @@ export function setupClassification({readMasks, showPreview, palette,getSelected
         `กำลังอ่าน Ground · ${num(data.done)} / ${num(data.total)} จุด`,
         `Reading Ground · ${num(data.done)} / ${num(data.total)} points`);
       else if(exportKind==='landxml')showStatus(
-        `กำลังอ่าน Ground · ${num(data.done)} / ${num(data.total)} จุด`,
-        `Reading Ground · ${num(data.done)} / ${num(data.total)} points`);
+        `กำลังอ่านจุดสำหรับ Surface · ${num(data.done)} / ${num(data.total)} จุด`,
+        `Reading Surface points · ${num(data.done)} / ${num(data.total)} points`);
       else if(exportKind==='selected')showStatus(
         `กำลังเตรียม LAS · ${num(data.done)} / ${num(data.total)} จุด`,
         `Preparing LAS · ${num(data.done)} / ${num(data.total)} points`);
@@ -248,13 +248,14 @@ export function setupClassification({readMasks, showPreview, palette,getSelected
     worker = null;
     busy(false);
     if(data.type==='done'&&exportKind==='landxml'){
-      const link=get('DownloadSurface');
-      link.href=URL.createObjectURL(data.file);
-      link.download=job.source.name.replace(/\.las$/i,'')+'-ground-surface.xml';
-      link.hidden=false;
-      const {points,faces}=data.result;
-      showStatus(`LandXML พร้อมดาวน์โหลด · ${num(points)} จุด · ${num(faces)} สามเหลี่ยม`,
-        `LandXML ready · ${num(points)} points · ${num(faces)} triangles`);
+      try {
+        const {positions,indices}=data.result;
+        showSurface({ ...data.result, file:data.file, sourceLayerId:job.layerId });
+        showStatus(`สร้าง Surface แล้ว · ${num(positions.length/3)} จุด · ${num(indices.length/3)} สามเหลี่ยม`,
+          `Surface created · ${num(positions.length/3)} points · ${num(indices.length/3)} triangles`);
+      } catch(error) {
+        showStatus(`เปิด Surface ไม่สำเร็จ · ${error.message}`,`Could not open Surface · ${error.message}`,true);
+      }
       return;
     }
     if(data.type==='done'&&exportKind==='selected'){
@@ -275,7 +276,6 @@ export function setupClassification({readMasks, showPreview, palette,getSelected
     if (data.type === 'done') {
       const previousPreview=exportKind==='full'?output?.previewLayer:null;
       clearDownload('DownloadSelected');
-      clearDownload('DownloadSurface');
       disposeOutput();
       const name = data.savedName || resultName(job.source);
       output = {...data,...job,name,previewLayer:previousPreview, url:data.file ? URL.createObjectURL(data.file) : null};
@@ -298,7 +298,7 @@ export function setupClassification({readMasks, showPreview, palette,getSelected
     } else if (data.type === 'cancelled') {
       showStatus('ยกเลิกการจำแนกแล้ว','Classification cancelled.');
     } else if(exportKind==='landxml'){
-      showStatus(`สร้าง LandXML ไม่สำเร็จ · ${data.message}`,`LandXML export failed · ${data.message}`,true);
+      showStatus(`สร้าง Surface ไม่สำเร็จ · ${data.message}`,`Surface creation failed · ${data.message}`,true);
     } else if(exportKind==='selected'){
       showStatus(`Export LAS ไม่สำเร็จ · ${data.message}`,`LAS export failed · ${data.message}`,true);
     } else {
@@ -373,8 +373,7 @@ export function setupClassification({readMasks, showPreview, palette,getSelected
           'Check grid spacing and maximum triangle edge in LandXML settings.',true);
         return;
       }
-      clearDownload('DownloadSurface');
-      showStatus('กำลังเตรียม Ground Surface…','Preparing Ground Surface…');
+      showStatus('กำลังเตรียม Surface จากคลาสที่เปิดอยู่…','Preparing Surface from visible classes…');
     }
     if(kind==='selected'||isSurface){
       if(!isSurface)clearDownload('DownloadSelected');
@@ -383,8 +382,8 @@ export function setupClassification({readMasks, showPreview, palette,getSelected
           'Select a LAS layer or classification preview from the layer list first.',true);
         return;
       }
-      if(!isSurface&&!selectedExport.exportCodes.length){
-        showStatus('เปิดอย่างน้อยหนึ่งคลาสในตัวกรองก่อน Export','Show at least one class before exporting.',true);
+      if(!selectedExport.exportCodes.length){
+        showStatus('เปิดอย่างน้อยหนึ่งคลาสในตัวกรองก่อนดำเนินการ','Show at least one class in the filter first.',true);
         return;
       }
     }

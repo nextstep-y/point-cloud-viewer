@@ -98,6 +98,11 @@ document.querySelector('#app').innerHTML = `
             </div>
             <p class="hint" id="pointEditStatus" role="status"></p>
           </div>
+          <div class="property-group" id="surfaceExport" hidden>
+            <div class="group-title"><b>TIN Surface</b></div>
+            <p class="hint" id="surfaceStats"></p>
+            <a class="secondary surface-download" id="surfaceLandXml" download>Export Surface เป็น LandXML</a>
+          </div>
           <button class="secondary inspector-fit" id="fitSelected">ซูมไปยังชั้นข้อมูลนี้</button>
           <button class="danger" id="removeLayer">ลบชั้นข้อมูล</button>
         </div>
@@ -209,6 +214,7 @@ Object.assign(UI_EN,{'ตัวกรองประเภทจุด':'Point C
 
 Object.assign(UI_EN,{'ภาพออร์โธ GeoTIFF':'GeoTIFF orthophoto','นำเข้าภาพตามพิกัดของไฟล์':'Import using the file coordinates','การวางภาพ':'Image placement','ระดับฐาน Point Cloud อัตโนมัติ':'Automatic point cloud base','กำหนดระดับภาพ':'Set image elevation','วางแนบ Project DEM':'Drape on Project DEM','ระดับภาพ (m)':'Image elevation (m)','ระยะยกจาก DEM (m)':'Offset above DEM (m)'});
 
+Object.assign(UI_EN,{'Export Surface เป็น LandXML':'Export Surface to LandXML'});
 Object.assign(UI_EN,{
   'แก้ไขจุด Point Cloud':'Edit Point Cloud','วาดขอบเขตเลือกลบ':'Draw deletion area',
   'Z ต่ำสุด':'Minimum Z','Z สูงสุด':'Maximum Z','ลบจุด':'Delete points','ยกเลิก':'Cancel',
@@ -611,6 +617,22 @@ async function loadMesh(file,ext){
   const indexedGeometries=new WeakSet();let count=0; object.traverse(o=>{ if(o.isMesh){ count+=o.geometry.attributes.position?.count||0; o.material=o.material?.clone?.()||new THREE.MeshStandardMaterial({color:colorFor('mesh')});if(o.geometry&&!indexedGeometries.has(o.geometry)){o.geometry.computeBoundsTree({strategy:CENTER,targetLeafSize:24});indexedGeometries.add(o.geometry)} } });
   return {object,type:'mesh',count,importNote:object.userData.axisConversion||''};
 }
+function createTinMesh(name,positions,indices){
+  const geometry=new THREE.BufferGeometry();
+  geometry.setAttribute('position',new THREE.Float32BufferAttribute(positions,3));
+  geometry.setIndex(ArrayBuffer.isView(indices)?new THREE.BufferAttribute(indices,1):indices);
+  geometry.computeVertexNormals();
+  geometry.computeBoundingBox();
+  geometry.computeBoundingSphere();
+  geometry.userData.surfaceColorSets={elevation:elevationColors(geometry.attributes.position.array,geometry.boundingBox)};
+  geometry.computeBoundsTree({strategy:CENTER,targetLeafSize:24});
+  const material=new THREE.MeshStandardMaterial({color:colorFor('mesh'),roughness:.82,metalness:0,side:THREE.DoubleSide,transparent:true,opacity:.92});
+  const mesh=new THREE.Mesh(geometry,material);
+  mesh.name=name;
+  mesh.userData.landXmlSurface=true;
+  return mesh;
+}
+
 function xmlElements(parent,localName){return [...parent.getElementsByTagNameNS('*',localName)]}
 async function loadLandXml(file){
   const doc=new DOMParser().parseFromString(await file.text(),'application/xml'),parseError=doc.querySelector('parsererror');if(parseError)throw new Error(`LandXML ไม่สมบูรณ์: ${parseError.textContent.trim().slice(0,180)}`);
@@ -618,8 +640,8 @@ async function loadLandXml(file){
   const results=[];for(const surface of surfaces){const definition=xmlElements(surface,'Definition')[0]||surface,pointNodes=xmlElements(definition,'P'),faceNodes=xmlElements(definition,'F');if(!pointNodes.length||!faceNodes.length)continue;const ids=new Map(),positions=[];
     for(const node of pointNodes){const values=node.textContent.trim().split(/[\s,]+/).map(Number);if(values.length<3||values.some(v=>!Number.isFinite(v)))continue;const id=node.getAttribute('id')||String(ids.size+1);ids.set(id,positions.length/3);positions.push(values[1],values[0],values[2])}
     const indices=[];for(const face of faceNodes){const refs=face.textContent.trim().split(/\s+/).map(ref=>ids.get(ref)).filter(index=>index!=null);for(let i=1;i+1<refs.length;i++)indices.push(refs[0],refs[i],refs[i+1])}if(!indices.length)continue;
-    const geometry=new THREE.BufferGeometry();geometry.setAttribute('position',new THREE.Float32BufferAttribute(positions,3));geometry.setIndex(indices);geometry.computeVertexNormals();geometry.computeBoundingBox();geometry.computeBoundingSphere();geometry.userData.surfaceColorSets={elevation:elevationColors(positions,geometry.boundingBox)};geometry.computeBoundsTree({strategy:CENTER,targetLeafSize:24});
-    const material=new THREE.MeshStandardMaterial({color:colorFor('mesh'),roughness:.82,metalness:0,side:THREE.DoubleSide,transparent:true,opacity:.92}),mesh=new THREE.Mesh(geometry,material),name=surface.getAttribute('name')||`LandXML Surface ${results.length+1}`;mesh.name=name;mesh.userData.landXmlSurface=true;
+    const name=surface.getAttribute('name')||`LandXML Surface ${results.length+1}`;
+    const mesh=createTinMesh(name,positions,indices);
     results.push({name:`${file.name} · ${name}`,object:mesh,type:'mesh',count:indices.length/3,totalCount:positions.length/3,isSurface:true,surfaceName:name,importNote:`LandXML TIN · ${positions.length/3} points · ${indices.length/3} faces · N/E/Z → E/N/Z`})
   }
   if(!results.length)throw new Error('LandXML มี Surface แต่ไม่พบ TIN <Pnts> และ <Faces> ที่ใช้งานได้');return results;
@@ -701,7 +723,7 @@ function addLayer(name,result){
   if(state.layers.length===0 && focusBox.isEmpty()===false){ const c=focusBox.getCenter(new THREE.Vector3()); state.origin.set(c.x,c.y,focusBox.min.z); syncOriginFields(); }
   const sets=result.object.geometry?.userData?.colorSets; const initialMode=result.colorMode||(sets?.rgb?'rgb':'elevation');
   const surfacePalette=['#f0ad57','#58e5c4','#8fa9ff','#f07b8e'],surfaceColor=surfacePalette[state.layers.filter(l=>l.isSurface).length%surfacePalette.length];
-  const layer={id:state.nextId++,name,type:result.type,object:result.object,anchor:result.anchor,ortho:result.ortho,sourceFile:result.sourceFile,classificationJob:result.classificationJob,count:result.count,totalCount:result.totalCount||result.count,skip:result.skip||1,elevation:0,colorMode:initialMode,isSurface:!!result.isSurface,surfaceName:result.surfaceName||'',surfaceDisplayMode:'solid',surfaceColor,sourceBox:rawBox.clone(),focusBox,focusTrimmed:!!result.focusTrimmed};
+  const layer={id:state.nextId++,name,type:result.type,object:result.object,anchor:result.anchor,ortho:result.ortho,sourceFile:result.sourceFile,classificationJob:result.classificationJob,surfaceDownload:result.surfaceDownload,count:result.count,totalCount:result.totalCount||result.count,skip:result.skip||1,elevation:0,colorMode:initialMode,isSurface:!!result.isSurface,surfaceName:result.surfaceName||'',surfaceDisplayMode:'solid',surfaceColor,sourceBox:rawBox.clone(),focusBox,focusTrimmed:!!result.focusTrimmed};
   if(layer.isSurface)allMaterials(layer.object,m=>m.color.set(surfaceColor));
   scene.add(layer.object); state.layers.push(layer); updateLayerTransform(layer); refreshOrthoLayers(); renderLayers(); selectLayer(layer.id); $('#welcome').hidden=true;
   if(state.layers.length===1)fitLayer(layer);else analyzeCoordinateAlignment(layer,previousBox);
@@ -742,7 +764,22 @@ function selectLayer(id){ if(id!==state.selectedId)pointEditor.cancelDraft(); st
   $('#selectedType').textContent=l.isSurface?'LANDXML SURFACE':l.type.toUpperCase(); $('#selectedName').textContent=l.name; $('#layerName').value=l.name; $('#elevationGroup').hidden=l.type!=='dxf'; $('#dxfDetail').hidden=l.type!=='dxf'; $('#pointSizeRow').hidden=l.type!=='point'; $('#colorModeRow').hidden=l.type!=='point'; $('#meshDisplayRow').hidden=!l.isSurface;$('#meshColorRow').hidden=!l.isSurface; $('#colorLegend').hidden=l.type!=='point'&&!l.isSurface; $('#elevation').value=l.elevation; $('#elevationRange').value=Math.max(-50,Math.min(50,l.elevation)); $('#visibleToggle').checked=l.object.visible;$('#visibleToggle').disabled=Boolean(l.ortho?.crsMismatch); $('#elementCount').textContent=l.skip>1?`${l.count.toLocaleString()} / ${l.totalCount.toLocaleString()}`:l.count.toLocaleString();
   $('#focusInfo').hidden=!l.focusTrimmed;$('#zBounds').textContent=`${fmt(l.sourceBox.min.z+(l.type==='dxf'?l.elevation:0))} — ${fmt(l.sourceBox.max.z+(l.type==='dxf'?l.elevation:0))} m`; const mat=firstMaterial(l.object); const opacity=mat?.opacity??1; $('#opacity').value=opacity; $('#opacityValue').textContent=`${Math.round(opacity*100)}%`; if(l.type==='point'){ $('#pointSize').value=mat.size;$('#pointSizeValue').textContent=`${mat.size.toFixed(1)} px`;$('#colorMode').value=l.colorMode;renderColorLegend(l.colorMode,l.object.geometry.userData.colorSets); }else if(l.isSurface){$('#meshDisplayMode').value=l.surfaceDisplayMode;$('#meshColor').value=l.surfaceColor;renderColorLegend(l.surfaceDisplayMode==='elevation'?'elevation':'solid')}
   renderOrthoSettings(l);
+  renderSurfaceExport(l);
   if(l.type==='dxf')renderDxfDetails(l);
+}
+function renderSurfaceExport(layer){
+  const panel=$('#surfaceExport'),link=$('#surfaceLandXml');
+  panel.hidden=!layer.surfaceDownload;
+  if(!layer.surfaceDownload){
+    link.removeAttribute('href');
+    return;
+  }
+  link.href=layer.surfaceDownload.url;
+  link.download=layer.surfaceDownload.fileName;
+  const points=layer.totalCount.toLocaleString(),faces=layer.count.toLocaleString();
+  $('#surfaceStats').textContent=$('#uiLanguage').value==='en'
+    ? `${points} points · ${faces} triangles`
+    : `${points} จุด · ${faces} สามเหลี่ยม`;
 }
 function renderDxfDetails(layer){const groups=layer.object.userData.cadLayers||[];if(groups[0])$('#dxfColor').value=groups[0].userData.color||'#ff6b5d';$('#dxfLayerList').innerHTML=groups.map((g,i)=>`<div class="dxf-layer-row"><button data-dxf-visible="${i}" class="dxf-eye ${g.visible?'on':''}">${g.visible?'●':'○'}</button><button data-dxf-focus="${i}" class="dxf-layer-name"><b>${escapeHtml(g.name)}</b><span>${g.userData.entityCount} entities</span></button><input data-dxf-color="${i}" type="color" value="${g.userData.color||'#ff6b5d'}"></div>`).join('');$('#dxfLayerList').querySelectorAll('[data-dxf-visible]').forEach(b=>b.addEventListener('click',()=>{const g=groups[+b.dataset.dxfVisible];g.visible=!g.visible;renderDxfDetails(layer);invalidate()}));$('#dxfLayerList').querySelectorAll('[data-dxf-focus]').forEach(b=>b.addEventListener('click',()=>fitBox(new THREE.Box3().setFromObject(groups[+b.dataset.dxfFocus]))));$('#dxfLayerList').querySelectorAll('[data-dxf-color]').forEach(input=>input.addEventListener('input',()=>setDxfGroupColor(groups[+input.dataset.dxfColor],input.value)));}
 function setDxfGroupColor(group,color){group.userData.color=color;group.traverse(o=>{if(o.userData?.dxfEntity){o.userData.baseColor=color;o.material.color.set(o===state.selectedEntity?'#fff06a':color)}});invalidate()}
@@ -880,6 +917,7 @@ $('#pointClassFilter').addEventListener('click',event=>{
 });
 $('#uiLanguage').addEventListener('change',()=>{
   renderClassFilter(selected());
+  if(selected())renderSurfaceExport(selected());
   renderLayers();
 });
 
@@ -914,7 +952,7 @@ $('#meshDisplayMode').addEventListener('change',e=>{const l=selected();if(l?.isS
 $('#meshColor').addEventListener('input',e=>{const l=selected();if(!l?.isSurface)return;l.surfaceColor=e.target.value;if(l.surfaceDisplayMode==='solid')allMaterials(l.object,m=>{m.color.set(l.surfaceColor);m.needsUpdate=true});invalidate()});
 $('#dxfColor').addEventListener('input',e=>{const l=selected();if(l?.type==='dxf')setDxfFileColor(l,e.target.value)});
 $('#pointSize').addEventListener('input',e=>{const l=selected(),v=+e.target.value;if(l){allMaterials(l.object,m=>{if(m.isPointsMaterial)m.size=v});$('#pointSizeValue').textContent=`${v.toFixed(1)} px`;invalidate()}});
-function removeLayerById(id){const l=state.layers.find(x=>x.id===id);if(!l)return;scene.remove(l.object);if(l.ortho)l.object.material.map.dispose();dispose(l.object);state.layers=state.layers.filter(x=>x!==l);refreshOrthoLayers();if(state.selectedId===id){state.selectedId=null;selectLayer(null)}else renderLayers();if(!state.layers.length)$('#welcome').hidden=false;$('#coordinateWarning').hidden=true;invalidate();toast(`ลบ ${l.name} แล้ว`)}
+function removeLayerById(id){const l=state.layers.find(x=>x.id===id);if(!l)return;scene.remove(l.object);if(l.surfaceDownload)setTimeout(()=>URL.revokeObjectURL(l.surfaceDownload.url),60_000);if(l.ortho)l.object.material.map.dispose();dispose(l.object);state.layers=state.layers.filter(x=>x!==l);refreshOrthoLayers();if(state.selectedId===id){state.selectedId=null;selectLayer(null)}else renderLayers();if(!state.layers.length)$('#welcome').hidden=false;$('#coordinateWarning').hidden=true;invalidate();toast(`ลบ ${l.name} แล้ว`)}
 $('#removeLayer').addEventListener('click',()=>{const l=selected();if(l)removeLayerById(l.id)});
 function dispose(obj){obj.traverse(o=>{o.geometry?.disposeBoundsTree?.();o.geometry?.dispose();if(o.material)(Array.isArray(o.material)?o.material:[o.material]).forEach(m=>m.dispose())})}
 function syncOriginFields(){ $('#originX').value=state.origin.x.toFixed(3);$('#originY').value=state.origin.y.toFixed(3);$('#originZ').value=state.origin.z.toFixed(3); }
@@ -1150,6 +1188,25 @@ function showClassificationPreview(name, {positions, classes, anchor, inScope, s
   return layer;
 }
 
+function showCreatedSurface({name,fileName,positions,indices,file,sourceLayerId}){
+  const anchor=new THREE.Vector3(positions[0],positions[1],positions[2]);
+  const local=new Float32Array(positions.length);
+  for(let i=0;i<positions.length;i+=3){
+    local[i]=positions[i]-anchor.x;
+    local[i+1]=positions[i+1]-anchor.y;
+    local[i+2]=positions[i+2]-anchor.z;
+  }
+  const mesh=createTinMesh(name,local,indices);
+  mesh.position.copy(anchor);
+  const sourceLayer=state.layers.find(layer=>layer.id===sourceLayerId);
+  const url=URL.createObjectURL(file);
+  if(sourceLayer)sourceLayer.object.visible=false;
+  addLayer(name,{object:mesh,anchor,type:'mesh',isSurface:true,surfaceName:name,
+    count:indices.length/3,totalCount:positions.length/3,surfaceDownload:{url,fileName}});
+  fitLayer(selected());
+  selectWorkspaceTab($('#layersTab'));
+}
+
 const pointEditor=setupPointEditor({scene,canvas:renderer.domElement,camera,controls,selected,origin:state.origin,
   refreshPoints:rebuildPointVisibility,invalidate,download:downloadBlob,toast});
 
@@ -1196,7 +1253,7 @@ narrowWorkspace.addEventListener('change',mountLayerManager);
 mountLayerManager();
 
 refreshClassifySource=setupClassification({
-  readMasks:readClassificationMasks,showPreview:showClassificationPreview,palette:classPalette,
+  readMasks:readClassificationMasks,showPreview:showClassificationPreview,showSurface:showCreatedSurface,palette:classPalette,
   getSelectedFile:()=>selected()?.sourceFile,
   openTab:()=>selectWorkspaceTab($('#classifyTab')),
   getSelectedExport:()=>{
@@ -1206,6 +1263,7 @@ refreshClassifySource=setupClassification({
       ...layer.classificationJob,
       source:layer.classificationJob?.source||layer.sourceFile,
       editOnly:!layer.classificationJob,
+      layerId:layer.id,
       pointEdits:layer.pointEdits?.slice(),
       exportCodes:[...filter.counts.keys()].filter(code=>!filter.hidden.has(code)),
     };

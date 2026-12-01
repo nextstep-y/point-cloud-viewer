@@ -122,3 +122,10 @@
 }
 .classification-surface summary { cursor: pointer; padding: 4px 0; }
 .classification-surface .classification-settings { margin-block: 6px; }
+
+#surfaceExport .surface-download {
+  display: block;
+  width: 100%;
+  text-align: center;
+  text-decoration: none;
+}

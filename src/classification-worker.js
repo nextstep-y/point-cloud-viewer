@@ -1,5 +1,5 @@
 import { classifyLas, exportEditedLas } from './classification.js';
-import { groundLandXml } from './landxml-ground.js';
+import { createLandXmlSurface } from './landxml-ground.js';
 
 let controller = null;
 let closeRequested = false;
@@ -35,10 +35,10 @@ self.onmessage = async ({data}) => {
 
   try {
     if (data.surface) {
-      const {file,result}=await groundLandXml(data.input,data.surface,{
+      const {file,result}=await createLandXmlSurface(data.input,data.surface,{
         progress:progress=>self.postMessage({type:'progress',...progress}),signal,
       });
-      self.postMessage({type:'done',file,result});
+      self.postMessage({type:'done',file,result},[result.positions.buffer,result.indices.buffer]);
       return;
     }
     if (data.previewOnly) {
