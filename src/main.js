@@ -7,6 +7,7 @@ import { PLYLoader } from 'three/addons/loaders/PLYLoader.js';
 import { acceleratedRaycast, computeBoundsTree, disposeBoundsTree, CENTER } from 'three-mesh-bvh';
 import { load } from '@loaders.gl/core';
 import { LASLoader } from '@loaders.gl/las';
+import { sampleUncompressedLas, POSSIBLE_STOCKPILE, classLabels } from './classification.js';
 import proj4 from 'proj4';
 import DxfParser from 'dxf-parser';
 import { jsPDF } from 'jspdf';
@@ -14,6 +15,11 @@ import { buildAlignment, pointAtStation, stationValues, profileCsv, profileDxf }
 import './style.css';
 import './measure.css';
 import './profile.css';
+import './class-filter.css';
+import './workspace-tabs.css';
+import { openGeoTiff,isColorImage,projectedImageMapping,makeOrthoCanvas } from './ortho-geotiff.js';
+import { setupPointEditor } from './point-edit.js';
+import { setupClassification } from './classification-panel.js';
 
 THREE.BufferGeometry.prototype.computeBoundsTree = computeBoundsTree;
 THREE.BufferGeometry.prototype.disposeBoundsTree = disposeBoundsTree;
@@ -24,38 +30,35 @@ document.querySelector('#app').innerHTML = `
     <header class="topbar">
       <a class="brand" href="#" aria-label="Survey Cloud home"><span class="brand-mark">SC</span><span><b>SURVEY CLOUD</b><small>COORDINATE VIEWER</small></span></a>
       <div class="project"><span class="status-dot"></span><span><small>PROJECT</small><b>Untitled survey</b></span></div>
-      <div class="header-actions"><select id="uiLanguage" class="language-select" aria-label="Language"><option value="th">ไทย</option><option value="en">English</option></select><button class="icon-btn" id="helpBtn" title="วิธีใช้งาน">?</button><button class="primary" id="addDataTop">＋ เพิ่มข้อมูล</button></div>
+      <div class="header-actions"><select id="uiLanguage" class="language-select" aria-label="Language"><option value="th">ไทย</option><option value="en">English</option></select><button class="icon-btn" id="helpBtn" title="วิธีใช้งาน">?</button><button class="secondary classify-tool" id="classifyBtn">Classify</button><button class="primary" id="addDataTop">＋ เพิ่มข้อมูล</button></div>
     </header>
     <main>
-      <aside class="sidebar">
+      <aside class="sidebar" id="layerSidebar"><div id="layerManager">
         <section class="side-head"><div><span class="eyebrow">DATA MANAGER</span><h1>ชั้นข้อมูล</h1></div><button class="mini-add" id="addDataSide">＋</button></section>
         <div class="drop-zone" id="dropZone"><div class="upload-icon">↥</div><b>วางไฟล์ที่นี่</b><span>หรือคลิกเพื่อเลือกไฟล์</span><small>LAS · LAZ · PLY · GLB · GLTF · OBJ · STL · DXF · LandXML · TIF DEM</small></div>
         <input id="fileInput" type="file" multiple accept=".las,.laz,.ply,.glb,.gltf,.obj,.stl,.dxf,.xml,.tif,.tiff" hidden />
         <div class="layers" id="layers"><div class="empty-layer"><span>◇</span><p>ยังไม่มีชั้นข้อมูล</p><small>นำเข้า Point Cloud, Mesh หรือ DXF เพื่อเริ่มต้น</small></div></div>
-        <section class="coordinate-card">
-          <div class="card-title"><span>◎</span><div><b>ระบบพิกัดโครงการ</b><small>LOCAL OR PROJECTED CRS</small></div></div>
-          <div class="origin-grid"><label>Easting<input id="originX" type="number" step="any" value="0"></label><label>Northing<input id="originY" type="number" step="any" value="0"></label><label>Elevation<input id="originZ" type="number" step="any" value="0"></label></div>
-          <button class="secondary" id="applyOrigin">กำหนด Local Origin</button>
-          <div class="background-settings"><div class="card-title"><span>▧</span><div><b>พื้นหลังภูมิศาสตร์</b><small>PROJECT + REGIONAL TERRAIN</small></div></div><label class="crs-field">ระบบพิกัดโครงการ<select id="projectCrs"><option value="EPSG:3123" selected>PRS92 / Philippines Zone 3 (EPSG:3123)</option><option value="UTM">WGS84 / UTM</option></select></label><div class="background-grid" id="utmSettings" hidden><label>UTM Zone<input id="utmZone" type="number" min="1" max="60" value="51"></label><label>Hemisphere<select id="utmHemisphere"><option value="N" selected>North</option><option value="S">South</option></select></label></div><div class="regional-terrain"><label>วิวภูมิประเทศรอบโครงการ<select id="regionalRadius"><option value="2000">รัศมี 2 km · ละเอียด</option><option value="5000" selected>รัศมี 5 km · แนะนำ</option><option value="10000">รัศมี 10 km · ภาพรวม</option></select></label><button class="secondary" id="loadRegionalTerrain">โหลด Terrain รอบโครงการ</button><label class="toggle-row">แสดง Regional Terrain<input id="regionalVisible" type="checkbox" checked><i></i></label><div class="layer-offset"><label>Regional Terrain Offset (m)<input id="regionalOffset" type="number" step="0.001" value="0"></label><button class="secondary" id="applyRegionalOffset">ใช้</button><div class="offset-nudge"><button data-offset-target="regional" data-offset-step="-1">−1</button><button data-offset-target="regional" data-offset-step="-.1">−0.1</button><button data-offset-target="regional" data-offset-step=".1">+0.1</button><button data-offset-target="regional" data-offset-step="1">+1</button></div><small id="regionalOffsetStatus">Offset +0.000 m · Blend ที่ขอบ Project DEM</small></div><small id="regionalStatus">Mapzen Terrain + Esri Imagery · ยังไม่ได้โหลด</small></div><div class="background-grid"><label>รัศมี OSM<select id="osmRadius"><option value="300">300 m</option><option value="600" selected>600 m</option><option value="1000">1,000 m</option></select></label><label>แหล่งภาพโครงการ<select id="imageryProvider"><option value="esri" selected>Esri World Imagery</option><option value="maptiler">MapTiler Satellite</option></select></label><label>ขอบเขตภาพ<select id="imageryRadius"><option value="100">100 m · เหมาะกับ Zoom 19–20</option><option value="250" selected>250 m · แนะนำ</option><option value="600">600 m · ภาพรวม</option></select></label><label>ความละเอียด (Zoom)<select id="imageryZoom"><option value="14">14 · ประหยัดข้อมูล</option><option value="15">15</option><option value="16">16</option><option value="17" selected>17 · แนะนำ</option><option value="18">18 · ละเอียด</option><option value="19">19 · ละเอียดมาก</option><option value="20">20 · สูงสุดตามพื้นที่</option></select></label></div><label class="imagery-key" id="mapTilerKeyField" hidden>MapTiler Public API Key<input id="mapTilerKey" type="password" autocomplete="off" placeholder="ไม่บันทึกลง GitHub"><small>ใช้เฉพาะในหน่วยความจำของหน้าเว็บนี้</small></label><small id="imageryResolutionHint" class="imagery-resolution-hint">Zoom 17 · ประมาณ 1.17 m/px ที่เส้นศูนย์สูตร</small><label class="dem-picker">Project DEM GeoTIFF<input id="demInput" type="file" accept=".tif,.tiff"><span id="demStatus">ยังไม่ได้โหลด Project DEM</span></label><div class="project-dem-lock"><b>Project DEM เชื่อมกับ Point Cloud</b><span>Offset ปกติ 0.000 m · Esri Imagery ติดตามผิว DEM</span></div><details class="advanced-calibration"><summary>เครื่องมือแก้ระดับ Project DEM ขั้นสูง</summary><div class="vertical-calibration"><label>DEM Vertical Offset (m)<input id="demVerticalOffset" type="number" step="0.001" value="0"></label><button class="secondary" id="applyVerticalOffset">ใช้ Offset</button><label>ระดับจริงของ Control Point (m)<input id="controlElevation" type="number" step="0.001" placeholder="เช่น 102.450"></label><button class="secondary" id="calibrateTerrain">เลือกจุดบน DEM เพื่อปรับระดับ</button><small id="verticalStatus">Corrected Z = DEM Z + 0.000 m</small></div></details><label class="toggle-row background-toggle">แสดง Project Terrain<input id="terrainVisible" type="checkbox" checked><i></i></label><button class="secondary imagery-button" id="loadImagery">โหลดภาพโครงการ</button><label class="toggle-row background-toggle">แสดงภาพโครงการ<input id="imageryVisible" type="checkbox" checked><i></i></label><div class="layer-offset imagery-offset"><label>Project Esri Imagery Offset (m)<input id="imageryOffset" type="number" step="0.001" value="0"></label><button class="secondary" id="applyImageryOffset">ใช้</button><div class="offset-nudge"><button data-offset-target="imagery" data-offset-step="-1">−1</button><button data-offset-target="imagery" data-offset-step="-.1">−0.1</button><button data-offset-target="imagery" data-offset-step=".1">+0.1</button><button data-offset-target="imagery" data-offset-step="1">+1</button></div><small id="imageryOffsetStatus">Offset +0.000 m · อ้างอิงผิว Project DEM</small></div><button class="secondary" id="loadBackground">โหลดอาคารและถนน OSM</button><div class="osm-offsets"><div class="layer-offset"><label>OSM Buildings Offset (m)<input id="osmBuildingsOffset" type="number" step="0.001" value="0"></label><button class="secondary" id="applyOsmBuildingsOffset">ใช้</button><div class="offset-nudge"><button data-offset-target="buildings" data-offset-step="-1">−1</button><button data-offset-target="buildings" data-offset-step="-.1">−0.1</button><button data-offset-target="buildings" data-offset-step=".1">+0.1</button><button data-offset-target="buildings" data-offset-step="1">+1</button></div><small id="osmBuildingsOffsetStatus">Offset +0.000 m</small></div><div class="layer-offset"><label>OSM Roads Offset (m)<input id="osmRoadsOffset" type="number" step="0.001" value="0"></label><button class="secondary" id="applyOsmRoadsOffset">ใช้</button><div class="offset-nudge"><button data-offset-target="roads" data-offset-step="-1">−1</button><button data-offset-target="roads" data-offset-step="-.1">−0.1</button><button data-offset-target="roads" data-offset-step=".1">+0.1</button><button data-offset-target="roads" data-offset-step="1">+1</button></div><small id="osmRoadsOffsetStatus">Offset +0.000 m</small></div></div><label class="toggle-row background-toggle">แสดง OSM 3D<input id="backgroundVisible" type="checkbox" checked><i></i></label><small class="osm-credit">Terrain © Mapzen contributors · <span id="imageryCredit">Imagery © Esri and data providers</span> · <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors</a></small></div>
-          <label class="budget-field">POINT BUDGET<select id="pointBudget"><option value="500000">0.5 ล้าน · เร็ว</option><option value="1000000" selected>1 ล้าน · แนะนำ</option><option value="2000000">2 ล้าน · ละเอียด</option><option value="4000000">4 ล้าน · เครื่องแรง</option></select></label>
-          <p class="hint">พิกัดจริงจะถูกเก็บไว้ครบถ้วน แต่เลื่อนใกล้จุดกำเนิดขณะเรนเดอร์เพื่อความแม่นยำ</p>
-        </section>
+        </div>
       </aside>
       <section class="viewport-wrap">
         <div id="viewport"></div>
-        <div class="view-tools"><button data-view="top" title="Top view">TOP</button><button data-view="iso" class="active" title="Isometric view">ISO</button><button id="fitView" class="fit-all" title="Zoom ดูทุกชั้นข้อมูล">⌗ ดูทั้งหมด</button><button id="skyBtn" class="sky-button active" title="สลับพื้นหลังท้องฟ้าและพื้นหลังมืด">☀ Sky</button><button id="autoPivotBtn" class="pivot-button active" title="หมุนรอบพื้นผิวใต้เมาส์โดยอัตโนมัติ">⟳ Auto Pivot</button><button id="pivotBtn" class="pivot-button" title="ย้ายจุดศูนย์กลางการหมุนและซูมด้วยตนเอง">◎ ตั้งศูนย์</button><button id="measureBtn" class="measure-button" title="Measure XYZ">↔ วัดระยะ</button><button id="volumeBtn" class="volume-button" title="วัดปริมาตรกองวัสดุ">▱ วัดปริมาตร</button><button id="earthworkBtn" class="volume-button" title="คำนวณดินตัดดินถมระหว่างสองพื้นผิว">▰ Cut / Fill</button><button id="profileBtn" class="profile-button" title="สร้าง Long Profile และ Cross Section">⌁ Profile</button></div>
+        <div class="view-tools"><button data-view="top" title="Top view">TOP</button><button data-view="iso" class="active" title="Isometric view">ISO</button><button id="fitView" class="fit-all" title="Zoom ดูทุกชั้นข้อมูล">⌗ ดูทั้งหมด</button><button id="skyBtn" class="sky-button active" title="สลับพื้นหลังท้องฟ้าและพื้นหลังมืด">☀ Sky</button><button id="autoPivotBtn" class="pivot-button active" title="หมุนรอบพื้นผิวใต้เมาส์โดยอัตโนมัติ">⟳ Auto Pivot</button><button id="pivotBtn" class="pivot-button" title="ย้ายจุดศูนย์กลางการหมุนและซูมด้วยตนเอง">◎ ตั้งศูนย์</button></div>
         <div class="compass"><span>N</span><i></i></div>
         <div class="welcome" id="welcome"><span class="eyebrow">SURVEY-GRADE 3D WORKSPACE</span><h2>ตรวจสอบโมเดลใน<br><em>พิกัดจริง</em></h2><p>รวม Point Cloud, Mesh และแบบ DXF ไว้ในพื้นที่เดียว พร้อมปรับค่าระดับแบบเรียลไทม์</p><button class="primary large" id="startBtn">＋ นำเข้าข้อมูลแรก</button><div class="format-row"><span><i class="cyan"></i>POINT CLOUD</span><span><i class="amber"></i>MESH MODEL</span><span><i class="red"></i>DXF DRAWING</span></div></div>
         <div class="loading" id="loading" hidden><span></span><b>กำลังประมวลผลไฟล์…</b></div>
         <div class="recovery" id="recovery" hidden><span></span><b>กำลังกู้คืนการแสดงผล 3D…</b></div>
         <div class="coordinate-warning" id="coordinateWarning" hidden><div><b>ตำแหน่งข้อมูลอาจไม่ตรงกัน</b><p id="coordinateWarningText"></p></div><button id="warningFitNew">ดูไฟล์ใหม่</button><button id="warningFitAll">ดูทั้งหมด</button><button id="warningClose">×</button></div>
         <div class="coord-readout"><span id="readE">E —</span><span id="readN">N —</span><span id="readZ">Z —</span></div>
-        <div class="measure-panel" id="measurePanel" hidden><div class="measure-head"><b>MEASURE XYZ</b><button id="closeMeasure">×</button></div><p id="measureHint">เลื่อนเมาส์บนพื้นผิว แล้วคลิกจุดเริ่มต้น</p><div class="snap-row target-snap"><span>TARGET SNAP</span><button data-target-snap="surface" class="active">SURFACE</button><button data-target-snap="vertex">VERTEX</button></div><div class="snap-row"><span>AXIS SNAP</span><button data-axis="auto" class="active">AUTO</button><button data-axis="x">X</button><button data-axis="y">Y</button><button data-axis="z">Z</button><button data-axis="off">OFF</button></div><div class="measure-values"><div><span>ΔX</span><b id="deltaX">—</b></div><div><span>ΔY</span><b id="deltaY">—</b></div><div><span>ΔZ</span><b id="deltaZ">—</b></div><div><span>ระยะราบ</span><b id="distance2d">—</b></div><div class="total"><span>ระยะเอียง</span><b id="distance3d">—</b></div></div><button class="secondary" id="clearMeasure">วัดใหม่</button></div>
-        <div class="volume-panel" id="volumePanel" hidden><div class="measure-head"><b>STOCKPILE VOLUME</b><button id="closeVolume">×</button></div><p id="volumeHint">คลิกจุดรอบฐานกองวัสดุอย่างน้อย 3 จุด</p><label class="volume-grid-field">Grid Cell<select id="volumeGrid"><option value="0.1">0.10 m · ละเอียดมาก</option><option value="0.25" selected>0.25 m · แนะนำ</option><option value="0.5">0.50 m · เร็ว</option><option value="1">1.00 m · ภาพรวม</option></select></label><div class="volume-actions"><button class="secondary" id="undoVolumePoint">ย้อนจุด</button><button class="secondary" id="calculateVolume">คำนวณ</button></div><div class="volume-values"><div><span>พื้นที่ฐาน</span><b id="volumeArea">—</b></div><div><span>จำนวน Cell</span><b id="volumeCells">—</b></div><div><span>Fill</span><b id="volumeFill">—</b></div><div><span>Cut</span><b id="volumeCut">—</b></div><div class="total"><span>ปริมาตรสุทธิ</span><b id="volumeNet">—</b></div><div><span>ความสูงสูงสุด</span><b id="volumeMaxHeight">—</b></div><div><span>Coverage</span><b id="volumeCoverage">—</b></div></div><div class="volume-report-fields"><label>Report Language<select id="volumeReportLanguage"><option value="en" selected>English</option><option value="th">ไทย</option></select></label><label>ชื่อกองวัสดุ<input id="stockpileName" type="text" placeholder="เช่น Sand Stockpile A"></label><label>ผู้สำรวจ<input id="volumeSurveyor" type="text" placeholder="ชื่อผู้สำรวจ"></label><label>หมายเหตุ<textarea id="volumeNotes" rows="2" placeholder="รายละเอียดเพิ่มเติม"></textarea></label></div><div class="volume-export-actions"><button class="secondary" id="exportVolumePdf">Export PDF</button><button class="secondary" id="exportVolumeCsv">Export CSV</button></div><button class="secondary clear-volume" id="clearVolume">ล้างขอบเขต</button><small>Base Surface: Best-fit plane from polygon boundary</small></div>
-        <div class="volume-panel earthwork-panel" id="earthworkPanel" hidden><div class="measure-head"><b>SURFACE CUT / FILL</b><button id="closeEarthwork">×</button></div><p id="earthworkHint">เลือก Existing และ Design Surface ที่มีพื้นที่ซ้อนทับกัน</p><label class="volume-grid-field">Existing Surface<select id="existingSurface"></select></label><label class="volume-grid-field">Design Surface<select id="designSurface"></select></label><label class="volume-grid-field">Grid Cell<select id="earthworkGrid"><option value="0.25">0.25 m · ละเอียด</option><option value="0.5" selected>0.50 m · แนะนำ</option><option value="1">1.00 m · เร็ว</option><option value="2">2.00 m · ภาพรวม</option><option value="5">5.00 m · พื้นที่ใหญ่</option></select></label><div class="earthwork-boundary"><span>ขอบเขตคำนวณ</span><b id="earthworkBoundaryStatus">พื้นที่ซ้อนทับทั้งหมด</b><div class="earthwork-boundary-actions"><button class="secondary" id="drawEarthworkBoundary">วาด Polygon</button><button class="secondary" id="useSelectedDxfBoundary">ใช้ DXF ปิดที่เลือก</button><button class="secondary" id="clearEarthworkBoundary">ใช้พื้นที่ทั้งหมด</button></div></div><button class="secondary earthwork-calculate" id="calculateEarthwork">คำนวณ Cut / Fill</button><div class="volume-values"><div><span>พื้นที่คำนวณ</span><b id="earthworkArea">—</b></div><div><span>จำนวน Cell</span><b id="earthworkCells">—</b></div><div><span>Fill</span><b id="earthworkFill">—</b></div><div><span>Cut</span><b id="earthworkCut">—</b></div><div class="total"><span>ปริมาตรสุทธิ</span><b id="earthworkNet">—</b></div><div><span>ต่างระดับสูงสุด</span><b id="earthworkMax">—</b></div><div><span>Coverage</span><b id="earthworkCoverage">—</b></div></div><div class="volume-report-fields"><label>Report Language<select id="earthworkReportLanguage"><option value="en" selected>English</option><option value="th">ไทย</option></select></label><label>ชื่อโครงการ<input id="earthworkProject" type="text" placeholder="เช่น Area L Earthwork"></label><label>ผู้สำรวจ<input id="earthworkSurveyor" type="text" placeholder="ชื่อผู้สำรวจ"></label><label>หมายเหตุ<textarea id="earthworkNotes" rows="2" placeholder="รายละเอียดเพิ่มเติม"></textarea></label></div><button class="secondary earthwork-export" id="exportEarthworkPdf">Export / Print PDF</button><small>Fill = Design สูงกว่า Existing · Cut = Existing สูงกว่า Design</small></div>
-        <div class="profile-panel" id="profilePanel" hidden><div class="measure-head"><b>PROFILE / CROSS SECTION</b><button id="closeProfile">×</button></div><p id="profileHint">คลิกบนพื้นผิวอย่างน้อย 2 จุดเพื่อวาด Alignment</p><div class="profile-settings"><label>Profile Interval (m)<input id="profileInterval" type="number" min="0.05" step="0.05" value="0.50"></label><label>Point Search Radius (m)<input id="profileSearchRadius" type="number" min="0.05" step="0.05" value="0.50"></label><label>Section Interval (m)<input id="sectionInterval" type="number" min="0.1" step="0.5" value="10"></label><label>Section Half Width (m)<input id="sectionHalfWidth" type="number" min="0.1" step="0.5" value="10"></label><label>Section Sample (m)<input id="sectionSample" type="number" min="0.05" step="0.05" value="0.50"></label></div><div class="profile-actions"><button class="secondary" id="undoProfilePoint">ย้อนจุด</button><button class="secondary" id="generateProfile">สร้าง Profile</button><button class="secondary" id="clearProfile">ล้าง</button></div><div class="profile-summary"><span>Length <b id="profileLength">—</b></span><span>Samples <b id="profileSamples">—</b></span><span>Sections <b id="profileSections">—</b></span></div><canvas id="longProfileChart" width="720" height="260"></canvas><label class="section-selector">Cross Section<select id="sectionSelect"></select></label><canvas id="crossSectionChart" width="720" height="230"></canvas><div class="profile-export"><button class="secondary" id="exportProfileDxf">Export DXF</button><button class="secondary" id="exportProfileCsv">Export CSV</button><button class="secondary" id="exportProfilePdf">Export PDF</button></div><small>DXF: 3D Alignment + Long Profile + Cross Sections · Units: metres</small></div>
       </section>
-      <aside class="properties">
+      <aside class="properties workspace-tools">
+        <div class="workspace-tabs" role="tablist" aria-label="Workspace">
+          <button id="layersTab" type="button" role="tab" aria-controls="layersTools" aria-selected="true">ชั้นข้อมูล</button>
+          <button id="coordinatesTab" type="button" role="tab" aria-controls="coordinatesTools" aria-selected="false" tabindex="-1">พิกัด</button>
+          <button id="measurementTab" type="button" role="tab" aria-controls="measurementTools" aria-selected="false" tabindex="-1">การวัด</button>
+          <button id="classifyTab" type="button" role="tab" aria-controls="classifyTools" aria-selected="false" tabindex="-1">Classify</button>
+        </div>
+        <section id="layersTools" role="tabpanel" aria-labelledby="layersTab">
+        <div id="mobileLayerManager"></div>
         <div class="properties-head"><span class="eyebrow">INSPECTOR</span><h2>คุณสมบัติ</h2></div>
         <div id="noSelection" class="no-selection"><div>⌁</div><b>ยังไม่ได้เลือกชั้นข้อมูล</b><p>เลือกชั้นข้อมูลทางซ้ายเพื่อดูรายละเอียดและปรับค่าระดับ</p></div>
         <div id="propertyPanel" hidden>
@@ -64,10 +67,62 @@ document.querySelector('#app').innerHTML = `
           <div class="property-group" id="elevationGroup"><div class="group-title"><b>ค่าระดับ DXF</b><span>WORLD Z</span></div><label class="big-number"><input id="elevation" type="number" step="0.001" value="0"><span>m</span></label><input id="elevationRange" type="range" min="-50" max="50" value="0" step="0.01"><div class="range-labels"><span>−50 m</span><span>+50 m</span></div><div class="nudge"><button data-nudge="-1">−1.00</button><button data-nudge="-0.1">−0.10</button><button data-nudge="0.1">+0.10</button><button data-nudge="1">+1.00</button></div><button class="secondary" id="resetElevation">คืนค่าระดับเดิม</button></div>
           <div class="property-group dxf-detail" id="dxfDetail"><div class="group-title"><b>รายละเอียด DXF</b><span>CAD LAYERS</span></div><label class="dxf-color">สีทั้งไฟล์<input id="dxfColor" type="color" value="#ff6b5d"></label><div class="dxf-layer-list" id="dxfLayerList"></div><div class="entity-info" id="entityInfo"><span>SELECTED ENTITY</span><p>คลิกเส้น DXF บน Viewer เพื่อดูรายละเอียด</p></div></div>
           <div class="property-group"><div class="group-title"><b>การแสดงผล</b></div><label class="toggle-row">แสดงชั้นข้อมูล<input id="visibleToggle" type="checkbox" checked><i></i></label><label class="field" id="colorModeRow">รูปแบบสี<select id="colorMode"><option value="rgb">สีจริง RGB</option><option value="elevation">เฉดสีตามความสูง</option><option value="classification">เฉดสีตาม Classification</option></select></label><label class="field" id="meshDisplayRow">รูปแบบสี Surface<select id="meshDisplayMode"><option value="solid">สีพื้นผิว</option><option value="elevation">เฉดสีตามความสูง</option></select></label><label class="dxf-color" id="meshColorRow">สีพื้นผิว<input id="meshColor" type="color" value="#f0ad57"></label><div class="color-legend" id="colorLegend"></div><label class="field">ความโปร่งใส <span id="opacityValue">100%</span><input id="opacity" type="range" min="0" max="1" value="1" step="0.01"></label><label class="field" id="pointSizeRow">ขนาดจุด <span id="pointSizeValue">1.2 px</span><input id="pointSize" type="range" min="0.5" max="5" value="1.2" step="0.1"></label></div>
+          <div class="property-group" id="orthoSettings" hidden>
+            <div class="group-title"><b>ภาพออร์โธ GeoTIFF</b></div>
+            <p class="hint" id="orthoInfo"></p>
+            <label class="field">การวางภาพ<select id="orthoMode">
+              <option value="auto">ระดับฐาน Point Cloud อัตโนมัติ</option>
+              <option value="flat">กำหนดระดับภาพ</option>
+              <option value="dem">วางแนบ Project DEM</option>
+            </select></label>
+            <label class="field" id="orthoZRow"><span id="orthoZLabel">ระดับภาพ (m)</span><input id="orthoZ" type="number" step="0.001"></label>
+          </div>
           <div class="property-group info"><div><span>จำนวนองค์ประกอบ</span><b id="elementCount">—</b></div><div><span>ขอบเขต Z</span><b id="zBounds">—</b></div><div id="focusInfo" hidden><span>ขอบเขตเริ่มต้น</span><b>งานหลัก · ตัด outlier</b></div></div>
+          <div class="property-group" id="pointEditor" hidden>
+            <div class="group-title"><b>แก้ไขจุด Point Cloud</b></div>
+            <button class="secondary" id="pointEditStart">วาดขอบเขตเลือกลบ</button>
+            <div id="pointEditOptions" hidden>
+              <div class="point-edit-elevations">
+                <label class="field">Z ต่ำสุด<input id="pointEditLow" type="number" step="any"></label>
+                <label class="field">Z สูงสุด<input id="pointEditHigh" type="number" step="any"></label>
+              </div>
+              <p class="hint">ลบทุกคลาสในขอบเขต เว้นช่อง Z ว่างเพื่อใช้ทุกระดับ</p>
+              <div class="point-edit-actions">
+                <button class="danger" id="pointEditApply" disabled>ลบจุด</button>
+                <button class="secondary" id="pointEditCancel">ยกเลิก</button>
+              </div>
+            </div>
+            <div class="point-edit-actions">
+              <button class="secondary" id="pointEditUndo" disabled>ย้อนกลับ</button>
+              <button class="secondary" id="pointEditExport" disabled>ส่งออก LAS</button>
+            </div>
+            <p class="hint" id="pointEditStatus" role="status"></p>
+          </div>
           <button class="secondary inspector-fit" id="fitSelected">ซูมไปยังชั้นข้อมูลนี้</button>
           <button class="danger" id="removeLayer">ลบชั้นข้อมูล</button>
         </div>
+        </section>
+        <section id="coordinatesTools" role="tabpanel" aria-labelledby="coordinatesTab" hidden>
+        <section class="coordinate-card">
+          <div class="card-title"><span>◎</span><div><b>ระบบพิกัดโครงการ</b><small>LOCAL OR PROJECTED CRS</small></div></div>
+          <div class="origin-grid"><label>Easting<input id="originX" type="number" step="any" value="0"></label><label>Northing<input id="originY" type="number" step="any" value="0"></label><label>Elevation<input id="originZ" type="number" step="any" value="0"></label></div>
+          <button class="secondary" id="applyOrigin">กำหนด Local Origin</button>
+          <div class="background-settings"><div class="card-title"><span>▧</span><div><b>พื้นหลังภูมิศาสตร์</b><small>PROJECT + REGIONAL TERRAIN</small></div></div><label class="crs-field">ระบบพิกัดโครงการ<select id="projectCrs"><option value="EPSG:3123" selected>PRS92 / Philippines Zone 3 (EPSG:3123)</option><option value="UTM">WGS84 / UTM</option></select></label><div class="background-grid" id="utmSettings" hidden><label>UTM Zone<input id="utmZone" type="number" min="1" max="60" value="51"></label><label>Hemisphere<select id="utmHemisphere"><option value="N" selected>North</option><option value="S">South</option></select></label></div><div class="regional-terrain"><label>วิวภูมิประเทศรอบโครงการ<select id="regionalRadius"><option value="2000">รัศมี 2 km · ละเอียด</option><option value="5000" selected>รัศมี 5 km · แนะนำ</option><option value="10000">รัศมี 10 km · ภาพรวม</option></select></label><button class="secondary" id="loadRegionalTerrain">โหลด Terrain รอบโครงการ</button><label class="toggle-row">แสดง Regional Terrain<input id="regionalVisible" type="checkbox" checked><i></i></label><div class="layer-offset"><label>Regional Terrain Offset (m)<input id="regionalOffset" type="number" step="0.001" value="0"></label><button class="secondary" id="applyRegionalOffset">ใช้</button><div class="offset-nudge"><button data-offset-target="regional" data-offset-step="-1">−1</button><button data-offset-target="regional" data-offset-step="-.1">−0.1</button><button data-offset-target="regional" data-offset-step=".1">+0.1</button><button data-offset-target="regional" data-offset-step="1">+1</button></div><small id="regionalOffsetStatus">Offset +0.000 m · Blend ที่ขอบ Project DEM</small></div><small id="regionalStatus">Mapzen Terrain + Esri Imagery · ยังไม่ได้โหลด</small></div><div class="background-grid"><label>รัศมี OSM<select id="osmRadius"><option value="300">300 m</option><option value="600" selected>600 m</option><option value="1000">1,000 m</option></select></label><label>แหล่งภาพโครงการ<select id="imageryProvider"><option value="esri" selected>Esri World Imagery</option><option value="maptiler">MapTiler Satellite</option></select></label><label>ขอบเขตภาพ<select id="imageryRadius"><option value="100">100 m · เหมาะกับ Zoom 19–20</option><option value="250" selected>250 m · แนะนำ</option><option value="600">600 m · ภาพรวม</option></select></label><label>ความละเอียด (Zoom)<select id="imageryZoom"><option value="14">14 · ประหยัดข้อมูล</option><option value="15">15</option><option value="16">16</option><option value="17" selected>17 · แนะนำ</option><option value="18">18 · ละเอียด</option><option value="19">19 · ละเอียดมาก</option><option value="20">20 · สูงสุดตามพื้นที่</option></select></label></div><label class="imagery-key" id="mapTilerKeyField" hidden>MapTiler Public API Key<input id="mapTilerKey" type="password" autocomplete="off" placeholder="ไม่บันทึกลง GitHub"><small>ใช้เฉพาะในหน่วยความจำของหน้าเว็บนี้</small></label><small id="imageryResolutionHint" class="imagery-resolution-hint">Zoom 17 · ประมาณ 1.17 m/px ที่เส้นศูนย์สูตร</small><label class="dem-picker">ภาพออร์โธ GeoTIFF<input id="orthoInput" type="file" accept=".tif,.tiff"><span>นำเข้าภาพตามพิกัดของไฟล์</span></label><label class="dem-picker">Project DEM GeoTIFF<input id="demInput" type="file" accept=".tif,.tiff"><span id="demStatus">ยังไม่ได้โหลด Project DEM</span></label><div class="project-dem-lock"><b>Project DEM เชื่อมกับ Point Cloud</b><span>Offset ปกติ 0.000 m · Esri Imagery ติดตามผิว DEM</span></div><details class="advanced-calibration"><summary>เครื่องมือแก้ระดับ Project DEM ขั้นสูง</summary><div class="vertical-calibration"><label>DEM Vertical Offset (m)<input id="demVerticalOffset" type="number" step="0.001" value="0"></label><button class="secondary" id="applyVerticalOffset">ใช้ Offset</button><label>ระดับจริงของ Control Point (m)<input id="controlElevation" type="number" step="0.001" placeholder="เช่น 102.450"></label><button class="secondary" id="calibrateTerrain">เลือกจุดบน DEM เพื่อปรับระดับ</button><small id="verticalStatus">Corrected Z = DEM Z + 0.000 m</small></div></details><label class="toggle-row background-toggle">แสดง Project Terrain<input id="terrainVisible" type="checkbox" checked><i></i></label><button class="secondary imagery-button" id="loadImagery">โหลดภาพโครงการ</button><label class="toggle-row background-toggle">แสดงภาพโครงการ<input id="imageryVisible" type="checkbox" checked><i></i></label><div class="layer-offset imagery-offset"><label>Project Esri Imagery Offset (m)<input id="imageryOffset" type="number" step="0.001" value="0"></label><button class="secondary" id="applyImageryOffset">ใช้</button><div class="offset-nudge"><button data-offset-target="imagery" data-offset-step="-1">−1</button><button data-offset-target="imagery" data-offset-step="-.1">−0.1</button><button data-offset-target="imagery" data-offset-step=".1">+0.1</button><button data-offset-target="imagery" data-offset-step="1">+1</button></div><small id="imageryOffsetStatus">Offset +0.000 m · อ้างอิงผิว Project DEM</small></div><button class="secondary" id="loadBackground">โหลดอาคารและถนน OSM</button><div class="osm-offsets"><div class="layer-offset"><label>OSM Buildings Offset (m)<input id="osmBuildingsOffset" type="number" step="0.001" value="0"></label><button class="secondary" id="applyOsmBuildingsOffset">ใช้</button><div class="offset-nudge"><button data-offset-target="buildings" data-offset-step="-1">−1</button><button data-offset-target="buildings" data-offset-step="-.1">−0.1</button><button data-offset-target="buildings" data-offset-step=".1">+0.1</button><button data-offset-target="buildings" data-offset-step="1">+1</button></div><small id="osmBuildingsOffsetStatus">Offset +0.000 m</small></div><div class="layer-offset"><label>OSM Roads Offset (m)<input id="osmRoadsOffset" type="number" step="0.001" value="0"></label><button class="secondary" id="applyOsmRoadsOffset">ใช้</button><div class="offset-nudge"><button data-offset-target="roads" data-offset-step="-1">−1</button><button data-offset-target="roads" data-offset-step="-.1">−0.1</button><button data-offset-target="roads" data-offset-step=".1">+0.1</button><button data-offset-target="roads" data-offset-step="1">+1</button></div><small id="osmRoadsOffsetStatus">Offset +0.000 m</small></div></div><label class="toggle-row background-toggle">แสดง OSM 3D<input id="backgroundVisible" type="checkbox" checked><i></i></label><small class="osm-credit">Terrain © Mapzen contributors · <span id="imageryCredit">Imagery © Esri and data providers</span> · <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors</a></small></div>
+          <label class="budget-field">POINT BUDGET<select id="pointBudget"><option value="500000">0.5 ล้าน · เร็ว</option><option value="1000000" selected>1 ล้าน · แนะนำ</option><option value="2000000">2 ล้าน · ละเอียด</option><option value="4000000">4 ล้าน · เครื่องแรง</option></select></label>
+          <p class="hint">พิกัดจริงจะถูกเก็บไว้ครบถ้วน แต่เลื่อนใกล้จุดกำเนิดขณะเรนเดอร์เพื่อความแม่นยำ</p>
+        </section>
+        </section>
+        <section id="measurementTools" role="tabpanel" aria-labelledby="measurementTab" hidden>
+          <div class="workspace-measure-buttons"><button id="measureBtn" class="measure-button" title="Measure XYZ">↔ วัดระยะ</button><button id="volumeBtn" class="volume-button" title="วัดปริมาตรกองวัสดุ">▱ วัดปริมาตร</button><button id="earthworkBtn" class="volume-button" title="คำนวณดินตัดดินถมระหว่างสองพื้นผิว">▰ Cut / Fill</button><button id="profileBtn" class="profile-button" title="สร้าง Long Profile และ Cross Section">⌁ Profile</button></div>
+        <div class="measure-panel" id="measurePanel" hidden><div class="measure-head"><b>MEASURE XYZ</b><button id="closeMeasure">×</button></div><p id="measureHint">เลื่อนเมาส์บนพื้นผิว แล้วคลิกจุดเริ่มต้น</p><div class="snap-row target-snap"><span>TARGET SNAP</span><button data-target-snap="surface" class="active">SURFACE</button><button data-target-snap="vertex">VERTEX</button></div><div class="snap-row"><span>AXIS SNAP</span><button data-axis="auto" class="active">AUTO</button><button data-axis="x">X</button><button data-axis="y">Y</button><button data-axis="z">Z</button><button data-axis="off">OFF</button></div><div class="measure-values"><div><span>ΔX</span><b id="deltaX">—</b></div><div><span>ΔY</span><b id="deltaY">—</b></div><div><span>ΔZ</span><b id="deltaZ">—</b></div><div><span>ระยะราบ</span><b id="distance2d">—</b></div><div class="total"><span>ระยะเอียง</span><b id="distance3d">—</b></div></div><button class="secondary" id="clearMeasure">วัดใหม่</button></div>
+        <div class="volume-panel" id="volumePanel" hidden><div class="measure-head"><b>STOCKPILE VOLUME</b><button id="closeVolume">×</button></div><p id="volumeHint">คลิกจุดรอบฐานกองวัสดุอย่างน้อย 3 จุด</p><label class="volume-grid-field">Grid Cell<select id="volumeGrid"><option value="0.1">0.10 m · ละเอียดมาก</option><option value="0.25" selected>0.25 m · แนะนำ</option><option value="0.5">0.50 m · เร็ว</option><option value="1">1.00 m · ภาพรวม</option></select></label><div class="volume-actions"><button class="secondary" id="undoVolumePoint">ย้อนจุด</button><button class="secondary" id="calculateVolume">คำนวณ</button></div><div class="volume-values"><div><span>พื้นที่ฐาน</span><b id="volumeArea">—</b></div><div><span>จำนวน Cell</span><b id="volumeCells">—</b></div><div><span>Fill</span><b id="volumeFill">—</b></div><div><span>Cut</span><b id="volumeCut">—</b></div><div class="total"><span>ปริมาตรสุทธิ</span><b id="volumeNet">—</b></div><div><span>ความสูงสูงสุด</span><b id="volumeMaxHeight">—</b></div><div><span>Coverage</span><b id="volumeCoverage">—</b></div></div><div class="volume-report-fields"><label>Report Language<select id="volumeReportLanguage"><option value="en" selected>English</option><option value="th">ไทย</option></select></label><label>ชื่อกองวัสดุ<input id="stockpileName" type="text" placeholder="เช่น Sand Stockpile A"></label><label>ผู้สำรวจ<input id="volumeSurveyor" type="text" placeholder="ชื่อผู้สำรวจ"></label><label>หมายเหตุ<textarea id="volumeNotes" rows="2" placeholder="รายละเอียดเพิ่มเติม"></textarea></label></div><div class="volume-export-actions"><button class="secondary" id="exportVolumePdf">Export PDF</button><button class="secondary" id="exportVolumeCsv">Export CSV</button></div><button class="secondary clear-volume" id="clearVolume">ล้างขอบเขต</button><small>Base Surface: Best-fit plane from polygon boundary</small></div>
+        <div class="volume-panel earthwork-panel" id="earthworkPanel" hidden><div class="measure-head"><b>SURFACE CUT / FILL</b><button id="closeEarthwork">×</button></div><p id="earthworkHint">เลือก Existing และ Design Surface ที่มีพื้นที่ซ้อนทับกัน</p><label class="volume-grid-field">Existing Surface<select id="existingSurface"></select></label><label class="volume-grid-field">Design Surface<select id="designSurface"></select></label><label class="volume-grid-field">Grid Cell<select id="earthworkGrid"><option value="0.25">0.25 m · ละเอียด</option><option value="0.5" selected>0.50 m · แนะนำ</option><option value="1">1.00 m · เร็ว</option><option value="2">2.00 m · ภาพรวม</option><option value="5">5.00 m · พื้นที่ใหญ่</option></select></label><div class="earthwork-boundary"><span>ขอบเขตคำนวณ</span><b id="earthworkBoundaryStatus">พื้นที่ซ้อนทับทั้งหมด</b><div class="earthwork-boundary-actions"><button class="secondary" id="drawEarthworkBoundary">วาด Polygon</button><button class="secondary" id="useSelectedDxfBoundary">ใช้ DXF ปิดที่เลือก</button><button class="secondary" id="clearEarthworkBoundary">ใช้พื้นที่ทั้งหมด</button></div></div><button class="secondary earthwork-calculate" id="calculateEarthwork">คำนวณ Cut / Fill</button><div class="volume-values"><div><span>พื้นที่คำนวณ</span><b id="earthworkArea">—</b></div><div><span>จำนวน Cell</span><b id="earthworkCells">—</b></div><div><span>Fill</span><b id="earthworkFill">—</b></div><div><span>Cut</span><b id="earthworkCut">—</b></div><div class="total"><span>ปริมาตรสุทธิ</span><b id="earthworkNet">—</b></div><div><span>ต่างระดับสูงสุด</span><b id="earthworkMax">—</b></div><div><span>Coverage</span><b id="earthworkCoverage">—</b></div></div><div class="volume-report-fields"><label>Report Language<select id="earthworkReportLanguage"><option value="en" selected>English</option><option value="th">ไทย</option></select></label><label>ชื่อโครงการ<input id="earthworkProject" type="text" placeholder="เช่น Area L Earthwork"></label><label>ผู้สำรวจ<input id="earthworkSurveyor" type="text" placeholder="ชื่อผู้สำรวจ"></label><label>หมายเหตุ<textarea id="earthworkNotes" rows="2" placeholder="รายละเอียดเพิ่มเติม"></textarea></label></div><button class="secondary earthwork-export" id="exportEarthworkPdf">Export / Print PDF</button><small>Fill = Design สูงกว่า Existing · Cut = Existing สูงกว่า Design</small></div>
+        <div class="profile-panel" id="profilePanel" hidden><div class="measure-head"><b>PROFILE / CROSS SECTION</b><button id="closeProfile">×</button></div><p id="profileHint">คลิกบนพื้นผิวอย่างน้อย 2 จุดเพื่อวาด Alignment</p><div class="profile-settings"><label>Profile Interval (m)<input id="profileInterval" type="number" min="0.05" step="0.05" value="0.50"></label><label>Point Search Radius (m)<input id="profileSearchRadius" type="number" min="0.05" step="0.05" value="0.50"></label><label>Section Interval (m)<input id="sectionInterval" type="number" min="0.1" step="0.5" value="10"></label><label>Section Half Width (m)<input id="sectionHalfWidth" type="number" min="0.1" step="0.5" value="10"></label><label>Section Sample (m)<input id="sectionSample" type="number" min="0.05" step="0.05" value="0.50"></label></div><div class="profile-actions"><button class="secondary" id="undoProfilePoint">ย้อนจุด</button><button class="secondary" id="generateProfile">สร้าง Profile</button><button class="secondary" id="clearProfile">ล้าง</button></div><div class="profile-summary"><span>Length <b id="profileLength">—</b></span><span>Samples <b id="profileSamples">—</b></span><span>Sections <b id="profileSections">—</b></span></div><canvas id="longProfileChart" width="720" height="260"></canvas><label class="section-selector">Cross Section<select id="sectionSelect"></select></label><canvas id="crossSectionChart" width="720" height="230"></canvas><div class="profile-export"><button class="secondary" id="exportProfileDxf">Export DXF</button><button class="secondary" id="exportProfileCsv">Export CSV</button><button class="secondary" id="exportProfilePdf">Export PDF</button></div><small>DXF: 3D Alignment + Long Profile + Cross Sections · Units: metres</small></div>
+        </section>
+        <section id="classifyTools" role="tabpanel" aria-labelledby="classifyTab" hidden>
+          <div id="classifyPanelHost"></div>
+          <details open id="pointClassFilter" class="point-class-filter" hidden><summary>ตัวกรองประเภทจุด</summary><div class="point-class-actions"><button type="button" data-class-filter="all">แสดงทั้งหมด</button><button type="button" data-class-filter="none">ซ่อนทั้งหมด</button></div><div id="pointClassRows"></div><small id="pointClassCount" aria-live="polite"></small></details>
+        </section>
       </aside>
     </main>
     <footer><span id="webglStatus"><i class="status-dot"></i> WebGL พร้อมใช้งาน</span><span>WORLD COORDINATES · METRES</span><span>Survey Cloud MVP 0.1</span></footer>
@@ -150,6 +205,17 @@ Object.assign(UI_EN,{
   'สร้าง Long Profile และ Cross Section':'Create Long Profile and Cross Sections','คลิกบนพื้นผิวอย่างน้อย 2 จุดเพื่อวาด Alignment':'Click at least 2 surface points to draw the alignment','สร้าง Profile':'Generate Profile','ล้าง':'Clear','ย้อนจุด':'Undo Point'
 });
 const UI_EN_FRAGMENTS=[['ละเอียดมาก','Very Fine'],['ละเอียด','Fine'],['แนะนำ','Recommended'],['เร็ว','Fast'],['ภาพรวม','Overview'],['พื้นที่ใหญ่','Large Area'],['รัศมี','Radius'],['เหมาะกับ','Suitable for'],['ประหยัดข้อมูล','Data Saving'],['สูงสุดตามพื้นที่','Maximum for Area'],['เครื่องแรง','High-performance Device'],['ล้าน','Million'],['ยังไม่ได้โหลด','Not Loaded'],['ประมาณ','Approx.'],['ณ ตำแหน่งโครงการ','at Project Location'],['ความคมจริงขึ้นกับภาพต้นทาง','Actual sharpness depends on source imagery'],['อ้างอิงผิว','Referenced to Surface'],['ติดตามผิว','Follows Surface'],['ปกติ','Normal'],['ที่ขอบ','at Project DEM Edge']];
+Object.assign(UI_EN,{'ตัวกรองประเภทจุด':'Point Class Filter','แสดงทั้งหมด':'Show All','ซ่อนทั้งหมด':'Hide All','เฉพาะ':'Only','พิกัด':'Coordinates','การวัด':'Measure'});
+
+Object.assign(UI_EN,{'ภาพออร์โธ GeoTIFF':'GeoTIFF orthophoto','นำเข้าภาพตามพิกัดของไฟล์':'Import using the file coordinates','การวางภาพ':'Image placement','ระดับฐาน Point Cloud อัตโนมัติ':'Automatic point cloud base','กำหนดระดับภาพ':'Set image elevation','วางแนบ Project DEM':'Drape on Project DEM','ระดับภาพ (m)':'Image elevation (m)','ระยะยกจาก DEM (m)':'Offset above DEM (m)'});
+
+Object.assign(UI_EN,{
+  'แก้ไขจุด Point Cloud':'Edit Point Cloud','วาดขอบเขตเลือกลบ':'Draw deletion area',
+  'Z ต่ำสุด':'Minimum Z','Z สูงสุด':'Maximum Z','ลบจุด':'Delete points','ยกเลิก':'Cancel',
+  'ย้อนกลับ':'Undo','ส่งออก LAS':'Export LAS',
+  'ลบทุกคลาสในขอบเขต เว้นช่อง Z ว่างเพื่อใช้ทุกระดับ':'Applies to all classes. Leave Z blank to include all elevations.',
+});
+
 function englishUiText(text){if(UI_EN[text])return UI_EN[text];let translated=text;for(const [thai,english] of UI_EN_FRAGMENTS)translated=translated.replaceAll(thai,english);return translated===text?null:translated}
 const uiTextOriginal=new WeakMap(),uiAttrOriginal=new WeakMap();
 function translateUiRoot(root=document.querySelector('#app')){if(!root)return;const language=$('#uiLanguage')?.value||'th',walker=document.createTreeWalker(root,NodeFilter.SHOW_TEXT);let node;while(node=walker.nextNode()){if(node.parentElement?.closest('#uiLanguage'))continue;if(!uiTextOriginal.has(node))uiTextOriginal.set(node,node.nodeValue);const original=uiTextOriginal.get(node),trimmed=original.trim(),translated=language==='en'?englishUiText(trimmed):null;node.nodeValue=translated?original.replace(trimmed,translated):original}root.querySelectorAll('[placeholder],[title]').forEach(el=>{if(!uiAttrOriginal.has(el))uiAttrOriginal.set(el,{placeholder:el.getAttribute('placeholder'),title:el.getAttribute('title')});const original=uiAttrOriginal.get(el);if(original.placeholder!=null)el.setAttribute('placeholder',language==='en'?(UI_PLACEHOLDER_EN[original.placeholder]||original.placeholder):original.placeholder);if(original.title!=null)el.setAttribute('title',language==='en'?(englishUiText(original.title)||original.title):original.title)})}
@@ -168,7 +234,7 @@ $('#dropZone').addEventListener('drop', e => importFiles([...e.dataTransfer.file
 
 let renderRequested=false,rafId=0,contextLost=false;
 function invalidate(){if(renderRequested||contextLost||document.hidden)return;renderRequested=true;rafId=requestAnimationFrame(renderFrame)}
-function renderFrame(){renderRequested=false;if(contextLost||document.hidden)return;controls.update();skyDome.position.copy(camera.position);renderer.render(scene,camera)}
+function renderFrame(){renderRequested=false;if(contextLost||document.hidden)return;controls.update();skyDome.position.copy(camera.position);renderer.render(scene,pointEditor.viewCamera())}
 function resize() { const { clientWidth:w, clientHeight:h } = viewport;if(!w||!h)return; renderer.setSize(w,h,false); camera.aspect=w/h; camera.updateProjectionMatrix();invalidate(); }
 new ResizeObserver(resize).observe(viewport);
 controls.addEventListener('change',invalidate);controls.addEventListener('start',invalidate);controls.addEventListener('end',invalidate);invalidate();
@@ -196,23 +262,26 @@ function projectToLatLon(easting,northing){const crs=selectedCrs();if(crs.code==
 function latLonToLocal(lat,lon){const [x,y]=proj4('EPSG:4326',selectedCrs().code,[lon,lat]);return new THREE.Vector2(x-state.origin.x,y-state.origin.y)}
 function hasOsmBackground(){return osmGroundGroup.children.length+osmBuildingsGroup.children.length+osmRoadsGroup.children.length>0}
 $('#projectCrs').addEventListener('change',e=>{const utm=e.target.value==='UTM';$('#utmSettings').hidden=!utm;if(hasOsmBackground()||imageryGroup.children.length||terrainGroup.children.length||regionalTerrainGroup.children.length){clearBackground();clearImagery();clearTerrain();clearRegionalTerrain()}toast(`เปลี่ยนระบบพิกัดเป็น ${utm?'WGS84 / UTM':'PRS92 Zone 3 (EPSG:3123)'} · กรุณาโหลดพื้นหลังใหม่`)});
-function clearTerrain(){terrainGroup.traverse(o=>{o.geometry?.dispose();if(o.material)(Array.isArray(o.material)?o.material:[o.material]).forEach(m=>m.dispose())});terrainGroup.clear();terrainData=null;$('#demStatus').textContent='ยังไม่ได้โหลด Project DEM';invalidate()}
+for(const id of ['projectCrs','utmZone','utmHemisphere']){
+  $(`#${id}`).addEventListener('change',syncOrthoCrs);
+}
+function clearTerrain(){terrainGroup.traverse(o=>{o.geometry?.dispose();if(o.material)(Array.isArray(o.material)?o.material:[o.material]).forEach(m=>m.dispose())});terrainGroup.clear();terrainData=null;refreshOrthoLayers();$('#demStatus').textContent='ยังไม่ได้โหลด Project DEM';invalidate()}
 function validElevation(value,noData){return Number.isFinite(value)&&(noData==null||value!==noData)&&Math.abs(value)<1e7}
 function terrainHeightAt(x,y){
   if(!terrainData)return null;const {bounds,width,height,values,noData}=terrainData;if(x<bounds.minX||x>bounds.maxX||y<bounds.minY||y>bounds.maxY)return null;
   const fx=(x-bounds.minX)/(bounds.maxX-bounds.minX)*(width-1),fy=(bounds.maxY-y)/(bounds.maxY-bounds.minY)*(height-1),x0=Math.floor(fx),y0=Math.floor(fy),x1=Math.min(x0+1,width-1),y1=Math.min(y0+1,height-1),tx=fx-x0,ty=fy-y0,v00=values[y0*width+x0],v10=values[y0*width+x1],v01=values[y1*width+x0],v11=values[y1*width+x1];if(![v00,v10,v01,v11].every(v=>validElevation(v,noData)))return null;return THREE.MathUtils.lerp(THREE.MathUtils.lerp(v00,v10,tx),THREE.MathUtils.lerp(v01,v11,tx),ty)-state.origin.z+terrainVerticalOffset;
 }
 function makeTerrainGeometry(bounds,width,height,values,noData){const positions=new Float32Array(width*height*3),indices=[];for(let row=0;row<height;row++)for(let col=0;col<width;col++){const i=row*width+col,x=THREE.MathUtils.lerp(bounds.minX,bounds.maxX,col/(width-1)),y=THREE.MathUtils.lerp(bounds.maxY,bounds.minY,row/(height-1)),z=validElevation(values[i],noData)?values[i]-state.origin.z:0;positions.set([x,y,z],i*3)}for(let row=0;row<height-1;row++)for(let col=0;col<width-1;col++){const a=row*width+col,b=a+1,c=a+width,d=c+1;if([values[a],values[b],values[c]].every(v=>validElevation(v,noData)))indices.push(a,c,b);if([values[b],values[c],values[d]].every(v=>validElevation(v,noData)))indices.push(b,c,d)}const geometry=new THREE.BufferGeometry();geometry.setAttribute('position',new THREE.BufferAttribute(positions,3));geometry.setIndex(indices);geometry.computeVertexNormals();geometry.computeBoundingBox();return geometry}
-async function loadDem(file){
-  const {fromArrayBuffer}=await import('geotiff'),tiff=await fromArrayBuffer(await file.arrayBuffer()),image=await tiff.getImage(),sourceWidth=image.getWidth(),sourceHeight=image.getHeight(),size=Math.min(256,Math.max(32,Math.round(Math.sqrt(Math.min(sourceWidth*sourceHeight,256*256))))),scale=Math.min(1,size/Math.max(sourceWidth,sourceHeight)),width=Math.max(2,Math.round(sourceWidth*scale)),height=Math.max(2,Math.round(sourceHeight*scale)),rasters=await image.readRasters({samples:[0],width,height,resampleMethod:'bilinear'}),values=rasters[0],bbox=image.getBoundingBox(),geoKeys=image.getGeoKeys(),projected=!!geoKeys.ProjectedCSTypeGeoKey||Math.max(...bbox.map(Math.abs))>1000;let bounds;
+async function loadDem(file,opened){
+  const image=opened||(await openGeoTiff(file)).base,sourceWidth=image.getWidth(),sourceHeight=image.getHeight(),size=Math.min(256,Math.max(32,Math.round(Math.sqrt(Math.min(sourceWidth*sourceHeight,256*256))))),scale=Math.min(1,size/Math.max(sourceWidth,sourceHeight)),width=Math.max(2,Math.round(sourceWidth*scale)),height=Math.max(2,Math.round(sourceHeight*scale)),rasters=await image.readRasters({samples:[0],width,height,resampleMethod:'bilinear'}),values=rasters[0],bbox=image.getBoundingBox(),geoKeys=image.getGeoKeys(),projected=!!geoKeys.ProjectedCSTypeGeoKey||Math.max(...bbox.map(Math.abs))>1000;let bounds;
   const crs=selectedCrs(),epsg=Number(geoKeys.ProjectedCSTypeGeoKey);if(projected&&Number.isFinite(epsg)&&epsg!==32767&&epsg!==crs.epsg)throw new Error(`DEM EPSG:${epsg} ไม่ตรงกับ ${crs.label} (EPSG:${crs.epsg})`);
   if(projected)bounds={minX:bbox[0]-state.origin.x,minY:bbox[1]-state.origin.y,maxX:bbox[2]-state.origin.x,maxY:bbox[3]-state.origin.y};else{const sw=latLonToLocal(bbox[1],bbox[0]),ne=latLonToLocal(bbox[3],bbox[2]);bounds={minX:sw.x,minY:sw.y,maxX:ne.x,maxY:ne.y}}
-  if(!(bounds.maxX>bounds.minX&&bounds.maxY>bounds.minY))throw new Error('ขอบเขตพิกัด GeoTIFF ไม่ถูกต้อง');const noDataRaw=image.getGDALNoData(),parsedNoData=noDataRaw==null?null:Number(noDataRaw),noData=Number.isFinite(parsedNoData)?parsedNoData:null,geometry=makeTerrainGeometry(bounds,width,height,values,noData),material=new THREE.MeshStandardMaterial({color:0x49655c,roughness:1,metalness:0,side:THREE.DoubleSide,transparent:true,opacity:.9}),mesh=new THREE.Mesh(geometry,material),hadImagery=imageryGroup.children.length>0,hadRegional=regionalTerrainGroup.children.length>0;mesh.userData.contextOnly=true;clearTerrain();if(hadImagery)clearImagery();if(hadRegional)clearRegionalTerrain();terrainData={bounds,width,height,values,noData,fileName:file.name};terrainGroup.add(mesh);terrainGroup.position.z=terrainVerticalOffset;terrainGroup.visible=true;$('#terrainVisible').checked=true;$('#demStatus').textContent=`${file.name} · ${width}×${height} mesh`;if(!state.layers.length&&geometry.boundingBox){const viewBox=geometry.boundingBox.clone();viewBox.min.z+=terrainVerticalOffset;viewBox.max.z+=terrainVerticalOffset;fitBox(viewBox)}toast(`สร้าง Terrain จาก ${file.name} สำเร็จ · ${width*height} vertices${hadImagery||hadRegional?' · กรุณาโหลดพื้นหลังใหม่':''}`);invalidate();
+  if(!(bounds.maxX>bounds.minX&&bounds.maxY>bounds.minY))throw new Error('ขอบเขตพิกัด GeoTIFF ไม่ถูกต้อง');const noDataRaw=image.getGDALNoData(),parsedNoData=noDataRaw==null?null:Number(noDataRaw),noData=Number.isFinite(parsedNoData)?parsedNoData:null,geometry=makeTerrainGeometry(bounds,width,height,values,noData),material=new THREE.MeshStandardMaterial({color:0x49655c,roughness:1,metalness:0,side:THREE.DoubleSide,transparent:true,opacity:.9}),mesh=new THREE.Mesh(geometry,material),hadImagery=imageryGroup.children.length>0,hadRegional=regionalTerrainGroup.children.length>0;mesh.userData.contextOnly=true;clearTerrain();if(hadImagery)clearImagery();if(hadRegional)clearRegionalTerrain();terrainData={bounds,width,height,values,noData,fileName:file.name};refreshOrthoLayers();terrainGroup.add(mesh);terrainGroup.position.z=terrainVerticalOffset;terrainGroup.visible=true;$('#terrainVisible').checked=true;$('#demStatus').textContent=`${file.name} · ${width}×${height} mesh`;if(!state.layers.length&&geometry.boundingBox){const viewBox=geometry.boundingBox.clone();viewBox.min.z+=terrainVerticalOffset;viewBox.max.z+=terrainVerticalOffset;fitBox(viewBox)}toast(`สร้าง Terrain จาก ${file.name} สำเร็จ · ${width*height} vertices${hadImagery||hadRegional?' · กรุณาโหลดพื้นหลังใหม่':''}`);invalidate();
 }
 $('#demInput').addEventListener('change',async e=>{const file=e.target.files[0];if(!file)return;$('#loading').hidden=false;try{await loadDem(file)}catch(error){console.error(error);toast(`${file.name}: ${error.message||'อ่าน DEM ไม่สำเร็จ'}`,true)}finally{$('#loading').hidden=true;e.target.value=''}});$('#terrainVisible').addEventListener('change',e=>{terrainGroup.visible=e.target.checked;invalidate()});
 function syncOsmOffsets(){osmGroundGroup.position.z=terrainVerticalOffset;osmBuildingsGroup.position.z=terrainVerticalOffset+osmBuildingsOffset;osmRoadsGroup.position.z=terrainVerticalOffset+osmRoadsOffset}
 function syncImageryOffset(){imageryGroup.position.z=(terrainData?terrainVerticalOffset:0)+imageryVerticalOffset}
-function applyTerrainOffset(value,source='manual'){if(!Number.isFinite(value)){toast('กรุณาระบุ Vertical Offset เป็นตัวเลข',true);return}const delta=value-terrainVerticalOffset;terrainVerticalOffset=value;terrainGroup.position.z=value;syncImageryOffset();regionalTerrainGroup.traverse(o=>{const position=o.geometry?.attributes?.position,weight=o.geometry?.attributes?.regionalWeight;if(!position||!weight)return;for(let i=0;i<position.count;i++)position.setZ(i,position.getZ(i)+delta*(1-weight.getX(i)));position.needsUpdate=true;o.geometry.computeVertexNormals();o.geometry.computeBoundingBox()});syncOsmOffsets();$('#demVerticalOffset').value=value.toFixed(3);$('#verticalStatus').textContent=`Corrected Z = DEM Z ${value<0?'−':'+'} ${Math.abs(value).toFixed(3)} m${source==='control'?' · calibrated from control':''}`;toast(`ปรับระดับ Project DEM ${value>=0?'+':''}${value.toFixed(3)} m สำเร็จ`);invalidate()}
+function applyTerrainOffset(value,source='manual'){if(!Number.isFinite(value)){toast('กรุณาระบุ Vertical Offset เป็นตัวเลข',true);return}const delta=value-terrainVerticalOffset;terrainVerticalOffset=value;terrainGroup.position.z=value;refreshOrthoLayers();syncImageryOffset();regionalTerrainGroup.traverse(o=>{const position=o.geometry?.attributes?.position,weight=o.geometry?.attributes?.regionalWeight;if(!position||!weight)return;for(let i=0;i<position.count;i++)position.setZ(i,position.getZ(i)+delta*(1-weight.getX(i)));position.needsUpdate=true;o.geometry.computeVertexNormals();o.geometry.computeBoundingBox()});syncOsmOffsets();$('#demVerticalOffset').value=value.toFixed(3);$('#verticalStatus').textContent=`Corrected Z = DEM Z ${value<0?'−':'+'} ${Math.abs(value).toFixed(3)} m${source==='control'?' · calibrated from control':''}`;toast(`ปรับระดับ Project DEM ${value>=0?'+':''}${value.toFixed(3)} m สำเร็จ`);invalidate()}
 $('#applyVerticalOffset').addEventListener('click',()=>{const input=$('#demVerticalOffset');applyTerrainOffset(input.value.trim()===''?NaN:Number(input.value))});$('#calibrateTerrain').addEventListener('click',()=>{const input=$('#controlElevation'),elevation=input.value.trim()===''?NaN:Number(input.value);if(!terrainData){toast('กรุณาโหลด DEM ก่อนปรับระดับ',true);return}if(!Number.isFinite(elevation)){toast('กรุณากรอกระดับจริงของ Control Point',true);return}if(state.measuring)toggleMeasure(false);state.pivotMode=false;state.calibratingTerrain=true;renderer.domElement.classList.add('terrain-calibrating');toast('คลิกตำแหน่ง Control Point บนผิว DEM')});
 function tileXY(lat,lon,zoom){const n=2**zoom,x=Math.floor((lon+180)/360*n),latRad=THREE.MathUtils.degToRad(Math.max(-85.0511,Math.min(85.0511,lat))),y=Math.floor((1-Math.asinh(Math.tan(latRad))/Math.PI)/2*n);return{x,y}}
 function tileBounds(x,y,zoom){const n=2**zoom,lon1=x/n*360-180,lon2=(x+1)/n*360-180,lat1=THREE.MathUtils.radToDeg(Math.atan(Math.sinh(Math.PI*(1-2*y/n)))),lat2=THREE.MathUtils.radToDeg(Math.atan(Math.sinh(Math.PI*(1-2*(y+1)/n))));return{west:lon1,east:lon2,north:lat1,south:lat2}}
@@ -259,13 +328,171 @@ async function importFiles(files){
       else if(['glb','gltf','obj','stl'].includes(ext)) result=await loadMesh(file,ext);
       else if(ext==='dxf') result=await loadDxf(file);
       else if(ext==='xml') result=await loadLandXml(file);
-      else if(['tif','tiff'].includes(ext)){await loadDem(file);continue}
+      else if(['tif','tiff'].includes(ext)){
+        const opened=await openGeoTiff(file);
+        if(!isColorImage(opened.base)){await loadDem(file,opened.base);continue;}
+        result=await loadOrtho(file,opened);
+      }
       else throw new Error(`ยังไม่รองรับ .${ext}`);
       if(Array.isArray(result))result.forEach((surface,index)=>addLayer(surface.name||`${file.name} · Surface ${index+1}`,surface));else addLayer(file.name,result);
     } catch(err){ console.error(err); toast(`${file.name}: ${err.message||'อ่านไฟล์ไม่สำเร็จ'}`,true); }
   }
   $('#loading').hidden=true; fileInput.value='';
 }
+
+async function loadOrtho(file,{tiff,base}){
+  const mapping=projectedImageMapping(base,selectedCrs(),proj4);
+  const anchor=new THREE.Vector3(...mapping.xy(.5,.5),0);
+  const segments=48, side=segments+1,positions=[],uvs=[],triangles=[];
+  const transformRevision=mapping.projectEpsg;
+  for(let row=0;row<=segments;row++){
+    for(let col=0;col<=segments;col++){
+      const u=col/segments,v=row/segments,[x,y]=mapping.xy(u,v);
+      if(!Number.isFinite(x)||!Number.isFinite(y))throw new Error('GeoTIFF could not be mapped into the project coordinates.');
+      positions.push(x-anchor.x,y-anchor.y,0);
+      uvs.push(u,1-v);
+      if(row<segments&&col<segments){
+        const a=row*side+col,b=a+1,c=a+side,d=c+1;
+        triangles.push(a,c,b,b,c,d);
+      }
+    }
+  }
+  const loading=$('#loading b'),previousText=loading.textContent;
+  let canvas;
+  try {
+    canvas=await makeOrthoCanvas(tiff,base,Math.min(4096,renderer.capabilities.maxTextureSize),(done,total)=>{
+      const percent=Math.round(done/total*100);
+      loading.textContent=$('#uiLanguage').value==='en'?`Loading orthophoto… ${percent}%`:`กำลังโหลดภาพออร์โธ… ${percent}%`;
+    });
+  } finally { loading.textContent=previousText;translateUiRoot($('#loading')); }
+  if(selectedCrs().epsg!==transformRevision)throw new Error('Project CRS changed during import. Import the GeoTIFF again.');
+  const geometry=new THREE.BufferGeometry();
+  geometry.setAttribute('position',new THREE.Float32BufferAttribute(positions,3));
+  geometry.setAttribute('uv',new THREE.Float32BufferAttribute(uvs,2));
+  geometry.setIndex(triangles);
+  geometry.computeBoundingBox();
+  const map=new THREE.CanvasTexture(canvas);
+  map.colorSpace=THREE.SRGBColorSpace;
+  map.anisotropy=Math.min(8,renderer.capabilities.getMaxAnisotropy());
+  const material=new THREE.MeshBasicMaterial({map,side:THREE.DoubleSide,transparent:true,depthWrite:false,alphaTest:0.005,fog:false,toneMapped:false});
+  const object=new THREE.Mesh(geometry,material);
+  object.position.copy(anchor);
+  object.userData.orthophoto=true;
+  object.renderOrder=-2;
+  return {object,anchor,type:'ortho',count:canvas.width*canvas.height,
+    ortho:{...mapping,triangles,canvasWidth:canvas.width,canvasHeight:canvas.height,mode:'auto',height:0,offset:.04}};
+}
+
+function orthoBase(layer){
+  const a=layer.sourceBox;
+  let height=Infinity;
+  for(const l of state.layers){
+    if(l.type!=='point'&&l.type!=='mesh')continue;
+    const b=l.sourceBox;
+    if(a.min.x<=b.max.x&&a.max.x>=b.min.x&&a.min.y<=b.max.y&&a.max.y>=b.min.y)height=Math.min(height,b.min.z);
+  }
+  return Number.isFinite(height)?height-.05:0;
+}
+
+function updateOrthoSurface(layer){
+  const {ortho,object,anchor}=layer;
+  const geometry=object.geometry,position=geometry.attributes.position;
+  const drape=ortho.mode==='dem'&&terrainData;
+  const base=ortho.mode==='flat'?ortho.height:orthoBase(layer);
+  object.position.z=(drape?ortho.offset:base)-state.origin.z;
+  if(drape||ortho.wasDraped){
+    const valid=new Uint8Array(position.count);
+    for(let i=0;i<position.count;i++){
+      const z=drape?terrainHeightAt(position.getX(i)+anchor.x-state.origin.x,position.getY(i)+anchor.y-state.origin.y):0;
+      valid[i]=z!==null;
+      position.setZ(i,z===null?0:z+(drape?state.origin.z:0));
+    }
+    position.needsUpdate=true;
+    const triangles=[];
+    for(let i=0;i<ortho.triangles.length;i+=3){
+      const a=ortho.triangles[i],b=ortho.triangles[i+1],c=ortho.triangles[i+2];
+      if(valid[a]&&valid[b]&&valid[c])triangles.push(a,b,c);
+    }
+    geometry.setIndex(triangles);
+    geometry.computeBoundingBox();
+    geometry.computeBoundingSphere();
+  }
+  ortho.wasDraped=Boolean(drape);
+}
+
+function refreshOrthoLayers(){
+  for(const layer of state.layers)if(layer.ortho)updateOrthoSurface(layer);
+  renderOrthoSettings(selected());
+  invalidate();
+}
+
+function syncOrthoCrs(){
+  const epsg=selectedCrs().epsg;
+  let hidden=false;
+  for(const layer of state.layers){
+    if(!layer.ortho)continue;
+    const ortho=layer.ortho;
+    if(ortho.projectEpsg!==epsg&&!ortho.crsMismatch){
+      ortho.restoreVisible=layer.object.visible;
+      ortho.crsMismatch=true;
+      layer.object.visible=false;
+      hidden=true;
+    }else if(ortho.projectEpsg===epsg&&ortho.crsMismatch){
+      layer.object.visible=ortho.restoreVisible;
+      ortho.crsMismatch=false;
+    }
+  }
+  const layer=selected();
+  if(layer?.ortho)selectLayer(layer.id);
+  if(hidden)toast('ซ่อนภาพออร์โธที่อ้างอิง CRS เดิม · เลือก CRS เดิมหรือเพิ่มภาพอีกครั้ง',true);
+  invalidate();
+}
+
+function renderOrthoSettings(layer){
+  $('#orthoSettings').hidden=!layer?.ortho;
+  if(!layer?.ortho)return;
+  const ortho=layer.ortho,box=new THREE.Box3().setFromObject(layer.object);
+  $('#orthoMode').value=ortho.mode;
+  $('#orthoMode option[value="dem"]').disabled=!terrainData;
+  $('#orthoZRow').hidden=ortho.mode==='auto';
+  $('#orthoZLabel').textContent=ortho.mode==='dem'?'ระยะยกจาก DEM (m)':'ระดับภาพ (m)';
+  $('#orthoZ').value=ortho.mode==='dem'?ortho.offset:ortho.height;
+  const crs=ortho.epsg===ortho.projectEpsg?`EPSG:${ortho.epsg}`:`EPSG:${ortho.epsg} → EPSG:${ortho.projectEpsg}`;
+  const coverage=ortho.mode==='dem'&&(!terrainData||!layer.object.geometry.index.count);
+  const missing=$('#uiLanguage').value==='en'?'No overlapping DEM surface':'ไม่มีผิว DEM ซ้อนทับ';
+  $('#orthoInfo').textContent=`${crs} · ${ortho.canvasWidth} × ${ortho.canvasHeight} px${coverage?` · ${missing}`:''}`;
+  $('#zBounds').textContent=`${fmt(box.min.z+state.origin.z)} — ${fmt(box.max.z+state.origin.z)} m`;
+  translateUiRoot($('#orthoSettings'));
+}
+$('#orthoMode').addEventListener('change',event=>{
+  const layer=selected();
+  if(!layer?.ortho)return;
+  const ortho=layer.ortho;
+  if(event.target.value==='flat'&&ortho.mode==='auto')ortho.height=orthoBase(layer);
+  ortho.mode=event.target.value;
+  refreshOrthoLayers();
+});
+$('#orthoZ').addEventListener('change',event=>{
+  const layer=selected(),value=event.target.valueAsNumber;
+  if(!layer?.ortho||!Number.isFinite(value))return;
+  if(layer.ortho.mode==='dem')layer.ortho.offset=value;
+  else layer.ortho.height=value;
+  refreshOrthoLayers();
+});
+$('#orthoInput').addEventListener('change',async event=>{
+  const file=event.target.files[0];
+  if(!file)return;
+  $('#loading').hidden=false;
+  try{
+    addLayer(file.name,await loadOrtho(file,await openGeoTiff(file)));
+  }catch(error){
+    console.error(error);
+    toast(`${file.name}: ${error.message}`,true);
+  }finally{
+    $('#loading').hidden=true;
+    event.target.value='';
+  }
+});
 
 function positionsFromLoaderAttribute(attr){ return attr?.value || attr; }
 function rgb3(source,count){
@@ -277,31 +504,81 @@ function elevationColors(pos,box){
   const n=pos.length/3,out=new Uint8Array(n*3),span=Math.max(box.max.z-box.min.z,1e-9);
   for(let i=0;i<n;i++){const t=Math.max(0,Math.min(1,(pos[i*3+2]-box.min.z)/span));let r,g,b;if(t<.25){r=20;g=80+t*4*500;b=230}else if(t<.5){r=20;g=205;b=230-(t-.25)*4*190}else if(t<.75){r=(t-.5)*4*235+20;g=205;b=40}else{r=255;g=205-(t-.75)*4*180;b=35}out.set([r,g,b],i*3)}return out;
 }
-const classPalette={0:[155,165,165],1:[190,190,190],2:[151,104,70],3:[133,190,90],4:[70,170,70],5:[20,125,45],6:[220,80,65],7:[210,80,210],8:[245,210,75],9:[45,130,220],10:[125,95,65],11:[245,130,35],12:[150,150,150],13:[235,80,140],14:[80,210,210],15:[150,100,210],16:[230,190,60],17:[70,70,210],18:[230,55,55]};
-function classificationColors(values,count){if(!values)return null;const out=new Uint8Array(count*3);for(let i=0;i<count;i++)out.set(classPalette[values[i]&31]||[175,175,175],i*3);return out}
-async function readLasPointCount(file){
-  const header=await file.slice(0,375).arrayBuffer(); const view=new DataView(header);
-  if(header.byteLength<111 || String.fromCharCode(...new Uint8Array(header,0,4))!=='LASF') return 0;
-  const legacy=view.getUint32(107,true); const minor=view.getUint8(25);
-  if(minor>=4 && header.byteLength>=255 && typeof view.getBigUint64==='function'){
-    const extended=Number(view.getBigUint64(247,true)); if(extended>0) return extended;
+const classPalette={[POSSIBLE_STOCKPILE]:[245,168,44],0:[155,165,165],1:[190,190,190],2:[151,104,70],3:[133,190,90],4:[70,170,70],5:[20,125,45],6:[220,80,65],7:[210,80,210],8:[245,210,75],9:[45,130,220],10:[125,95,65],11:[245,130,35],12:[150,150,150],13:[235,80,140],14:[80,210,210],15:[150,100,210],16:[230,190,60],17:[70,70,210],18:[230,55,55]};
+const stockpileColor = [255,195,31];
+function classificationColors(values,count,mask=31,sandStockpile=false){
+  if(!values)return null;
+  const colors=new Uint8Array(count*3);
+  for(let i=0;i<count;i++){
+    const code=values[i]&mask;
+    colors.set(code===64&&sandStockpile?stockpileColor:(classPalette[code]||[175,175,175]),i*3);
   }
-  return legacy;
+  return colors;
+}
+async function readLasMetadata(file){
+  const header=await file.slice(0,375).arrayBuffer(),view=new DataView(header);
+  if(header.byteLength<111||view.getUint32(0)!==0x4c415346) return {total:0,minor:0,format:0};
+  const minor=view.getUint8(25),rawFormat=view.getUint8(104),format=rawFormat&63;
+  const compressed=Boolean(rawFormat&192);
+  const extended=minor>=4&&header.byteLength>=255?Number(view.getBigUint64(247,true)):0;
+  const total=extended||view.getUint32(107,true);
+  if(format<6)return {total,minor,format,compressed};
+  const decoder=new TextDecoder(),end=view.getUint32(96,true),count=view.getUint32(100,true);
+  let offset=view.getUint16(94,true),sandStockpile=false;
+  for(let i=0;i<count&&offset+54<=Math.min(end,file.size);i++){
+    const bytes=await file.slice(offset,offset+54).arrayBuffer(),vlr=new DataView(bytes);
+    const owner=decoder.decode(new Uint8Array(bytes,2,16)).split('\0')[0];
+    const length=vlr.getUint16(20,true);
+    offset+=54;
+    if(offset+length>Math.min(end,file.size))break;
+    if(owner==='LASF_Spec'&&vlr.getUint16(18,true)===0&&length===4096){
+      const lookup=new Uint8Array(await file.slice(offset,offset+length).arrayBuffer());
+      for(let entry=0;entry<lookup.length;entry+=16){
+        if(lookup[entry]===64&&decoder.decode(lookup.subarray(entry+1,entry+16)).split('\0')[0].trim()==='Sand stockpile'){
+          sandStockpile=true;
+          break;
+        }
+      }
+      if(sandStockpile)break;
+    }
+    offset+=length;
+  }
+  return {total,minor,format,compressed,sandStockpile};
 }
 async function loadLas(file){
-  const total=await readLasPointCount(file); const budget=Number($('#pointBudget').value)||1000000;
+  const {total,minor,format,compressed,sandStockpile}=await readLasMetadata(file);
+  const budget=Number($('#pointBudget').value)||1000000;
   const skip=Math.max(1,Math.ceil(total/budget));
-  const data=await load(file, LASLoader, {worker:true,las:{skip}});
-  const attrs=data.attributes || data.loaderData?.attributes || {};
-  const pos=positionsFromLoaderAttribute(attrs.POSITION || attrs.position);
+  let pos, sourceColors, classes, anchor, possibleStockpile;
+  const directRead=!compressed&&minor>=2&&minor<=4&&format<=(minor===2?3:minor===3?5:10);
+  if(directRead){
+    const sample=await sampleUncompressedLas(file,skip);
+    pos=sample.positions;
+    sourceColors=sample.rgb;
+    classes=sample.classes;
+    anchor=new THREE.Vector3(...sample.anchor);
+    possibleStockpile=sample.possibleStockpile;
+  }else{
+    const data=await load(file,LASLoader,{worker:true,las:{skip}});
+    const attrs=data.attributes || data.loaderData?.attributes || {};
+    pos=positionsFromLoaderAttribute(attrs.POSITION || attrs.position);
+    sourceColors=positionsFromLoaderAttribute(attrs.COLOR_0 || attrs.color);
+    classes=positionsFromLoaderAttribute(attrs.classification || attrs.CLASSIFICATION);
+  }
   if(!pos) throw new Error('ไม่พบข้อมูลตำแหน่งใน LAS/LAZ');
   const geometry=new THREE.BufferGeometry(); geometry.setAttribute('position',new THREE.BufferAttribute(pos,3));
   geometry.computeBoundingBox();
-  const count=pos.length/3,sourceColors=positionsFromLoaderAttribute(attrs.COLOR_0 || attrs.color),classes=positionsFromLoaderAttribute(attrs.classification || attrs.CLASSIFICATION);
-  const colorSets={rgb:rgb3(sourceColors,count),elevation:elevationColors(pos,geometry.boundingBox),classification:classificationColors(classes,count)};
+  const count=pos.length/3;
+  if(classes?.length===count){
+    const mask=format<6?31:255;
+    geometry.userData.pointClasses=directRead?classes:Uint16Array.from(classes,code=>code&mask);
+  }
+  const colorSets={rgb:rgb3(sourceColors,count),elevation:elevationColors(pos,geometry.boundingBox),classification:classificationColors(geometry.userData.pointClasses,count,65535,sandStockpile),sandStockpile,possibleStockpile};
   const initial=colorSets.rgb||colorSets.elevation; geometry.setAttribute('color',new THREE.BufferAttribute(initial,3,true)); geometry.userData.colorSets=colorSets;
   const material=new THREE.PointsMaterial({size:1.2,sizeAttenuation:false,color:0xffffff,vertexColors:true});
-  return { object:new THREE.Points(geometry,material), type:'point', count:pos.length/3, totalCount:total||pos.length/3, skip };
+  const object=new THREE.Points(geometry,material);
+  if(anchor)object.position.copy(anchor);
+  return {object,type:'point',count,totalCount:total||count,skip,anchor,sourceFile:extOf(file.name)==='las'?file:null};
 }
 async function readPlyHeader(file){const text=new TextDecoder().decode(await file.slice(0,16384).arrayBuffer()),end=text.indexOf('end_header');if(end<0)throw new Error('ไม่พบ end_header ในไฟล์ PLY');const header=text.slice(0,end),vertex=header.match(/element\s+vertex\s+(\d+)/i),face=header.match(/element\s+face\s+(\d+)/i),texture=header.match(/comment\s+TextureFile\s+(.+)/i);return {vertexCount:Number(vertex?.[1]||0),faceCount:Number(face?.[1]||0),textureName:texture?.[1]?.trim()||''}}
 async function loadPly(file){
@@ -422,18 +699,24 @@ function addLayer(name,result){
   const previousBox=new THREE.Box3();state.layers.forEach(l=>previousBox.union(l.sourceBox));
   const focusBox=result.focusBox?.clone()||rawBox.clone();
   if(state.layers.length===0 && focusBox.isEmpty()===false){ const c=focusBox.getCenter(new THREE.Vector3()); state.origin.set(c.x,c.y,focusBox.min.z); syncOriginFields(); }
-  const sets=result.object.geometry?.userData?.colorSets; const initialMode=sets?.rgb?'rgb':'elevation';
+  const sets=result.object.geometry?.userData?.colorSets; const initialMode=result.colorMode||(sets?.rgb?'rgb':'elevation');
   const surfacePalette=['#f0ad57','#58e5c4','#8fa9ff','#f07b8e'],surfaceColor=surfacePalette[state.layers.filter(l=>l.isSurface).length%surfacePalette.length];
-  const layer={id:state.nextId++,name,type:result.type,object:result.object,count:result.count,totalCount:result.totalCount||result.count,skip:result.skip||1,elevation:0,colorMode:initialMode,isSurface:!!result.isSurface,surfaceName:result.surfaceName||'',surfaceDisplayMode:'solid',surfaceColor,sourceBox:rawBox.clone(),focusBox,focusTrimmed:!!result.focusTrimmed};
+  const layer={id:state.nextId++,name,type:result.type,object:result.object,anchor:result.anchor,ortho:result.ortho,sourceFile:result.sourceFile,count:result.count,totalCount:result.totalCount||result.count,skip:result.skip||1,elevation:0,colorMode:initialMode,isSurface:!!result.isSurface,surfaceName:result.surfaceName||'',surfaceDisplayMode:'solid',surfaceColor,sourceBox:rawBox.clone(),focusBox,focusTrimmed:!!result.focusTrimmed};
   if(layer.isSurface)allMaterials(layer.object,m=>m.color.set(surfaceColor));
-  scene.add(layer.object); state.layers.push(layer); updateLayerTransform(layer); renderLayers(); selectLayer(layer.id); $('#welcome').hidden=true;
+  scene.add(layer.object); state.layers.push(layer); updateLayerTransform(layer); refreshOrthoLayers(); renderLayers(); selectLayer(layer.id); $('#welcome').hidden=true;
   if(state.layers.length===1)fitLayer(layer);else analyzeCoordinateAlignment(layer,previousBox);
   invalidate();const notes=[];if(result.repairNote)notes.push(`ซ่อมอัตโนมัติ: ${result.repairNote}`);if(result.importNote)notes.push(`แปลงแกน: ${result.importNote}`);if(result.focusTrimmed)notes.push('โฟกัสเฉพาะขอบเขตงานหลัก (พบ outlier)');if(result.textureName)notes.push(`แสดงพื้นผิวด้วย Vertex Color · Texture: ${result.textureName}`);toast(`นำเข้า ${name} สำเร็จ${notes.length?' · '+notes.join(' · '):''}`);
 }
-function updateLayerTransform(layer){ layer.object.position.set(-state.origin.x,-state.origin.y,-state.origin.z+(layer.type==='dxf'?layer.elevation:0));invalidate(); }
+function updateLayerTransform(layer){
+  layer.object.position.copy(layer.anchor || originZero).sub(state.origin);
+  if (layer.type === 'dxf') layer.object.position.z += layer.elevation;
+  if(layer.ortho)updateOrthoSurface(layer);
+  invalidate();
+}
+const originZero = new THREE.Vector3();
 function renderLayers(){
   const root=$('#layers'); if(!state.layers.length){ root.innerHTML='<div class="empty-layer"><span>◇</span><p>ยังไม่มีชั้นข้อมูล</p><small>นำเข้า Point Cloud, Mesh, LandXML หรือ DXF เพื่อเริ่มต้น</small></div>';refreshEarthworkSurfaceOptions(); return; }
-  root.innerHTML=state.layers.map(l=>`<div class="layer ${l.id===state.selectedId?'selected':''}" data-id="${l.id}"><span class="layer-icon ${l.type}">${l.type==='point'?'⁙':l.type==='mesh'?'◆':'⌁'}</span><span class="layer-copy"><b>${escapeHtml(l.name)}</b><small>${l.type==='point'?'POINT CLOUD':l.isSurface?'LANDXML TIN SURFACE':l.type==='mesh'?'MESH MODEL':'DXF DRAWING'}${l.type==='dxf'?` · Z ${fmt(l.elevation)}`:''}</small></span><span class="layer-actions"><button data-focus="${l.id}" title="ซูมไปชั้นนี้">⌖</button><button data-delete="${l.id}" title="ลบชั้นข้อมูล">×</button></span></div>`).join('');
+  root.innerHTML=state.layers.map(l=>`<div class="layer ${l.id===state.selectedId?'selected':''}" data-id="${l.id}"><span class="layer-icon ${l.type}">${l.type==='point'?'⁙':l.type==='mesh'?'◆':l.ortho?'▧':'⌁'}</span><span class="layer-copy"><b>${escapeHtml(l.name)}</b><small>${l.type==='point'?'POINT CLOUD':l.isSurface?'LANDXML TIN SURFACE':l.type==='mesh'?'MESH MODEL':l.ortho?'ORTHOPHOTO · GEOTIFF':'DXF DRAWING'}${l.type==='dxf'?` · Z ${fmt(l.elevation)}`:''}</small></span><span class="layer-actions"><button data-focus="${l.id}" title="ซูมไปชั้นนี้">⌖</button><button data-delete="${l.id}" title="ลบชั้นข้อมูล">×</button></span></div>`).join('');
   root.querySelectorAll('.layer').forEach(el=>el.addEventListener('click',()=>selectLayer(+el.dataset.id)));
   root.querySelectorAll('[data-focus]').forEach(el=>el.addEventListener('click',e=>{e.stopPropagation();const l=state.layers.find(x=>x.id===+el.dataset.focus);if(l){selectLayer(l.id);fitLayer(l)}}));
   root.querySelectorAll('[data-delete]').forEach(el=>el.addEventListener('click',e=>{e.stopPropagation();removeLayerById(+el.dataset.delete)}));
@@ -441,19 +724,153 @@ function renderLayers(){
 }
 function escapeHtml(v){ const d=document.createElement('div');d.textContent=v;return d.innerHTML; }
 function selected(){ return state.layers.find(l=>l.id===state.selectedId); }
-function selectLayer(id){ state.selectedId=id; const l=selected(); renderLayers(); $('#noSelection').hidden=!!l; $('#propertyPanel').hidden=!l; if(!l)return;
-  $('#selectedType').textContent=l.isSurface?'LANDXML SURFACE':l.type.toUpperCase(); $('#selectedName').textContent=l.name; $('#layerName').value=l.name; $('#elevationGroup').hidden=l.type!=='dxf'; $('#dxfDetail').hidden=l.type!=='dxf'; $('#pointSizeRow').hidden=l.type!=='point'; $('#colorModeRow').hidden=l.type!=='point'; $('#meshDisplayRow').hidden=!l.isSurface;$('#meshColorRow').hidden=!l.isSurface; $('#colorLegend').hidden=l.type!=='point'&&!l.isSurface; $('#elevation').value=l.elevation; $('#elevationRange').value=Math.max(-50,Math.min(50,l.elevation)); $('#visibleToggle').checked=l.object.visible; $('#elementCount').textContent=l.skip>1?`${l.count.toLocaleString()} / ${l.totalCount.toLocaleString()}`:l.count.toLocaleString();
-  $('#focusInfo').hidden=!l.focusTrimmed;$('#zBounds').textContent=`${fmt(l.sourceBox.min.z+(l.type==='dxf'?l.elevation:0))} — ${fmt(l.sourceBox.max.z+(l.type==='dxf'?l.elevation:0))} m`; const mat=firstMaterial(l.object); const opacity=mat?.opacity??1; $('#opacity').value=opacity; $('#opacityValue').textContent=`${Math.round(opacity*100)}%`; if(l.type==='point'){ $('#pointSize').value=mat.size;$('#pointSizeValue').textContent=`${mat.size.toFixed(1)} px`;$('#colorMode').value=l.colorMode;renderColorLegend(l.colorMode); }else if(l.isSurface){$('#meshDisplayMode').value=l.surfaceDisplayMode;$('#meshColor').value=l.surfaceColor;renderColorLegend(l.surfaceDisplayMode==='elevation'?'elevation':'solid')}
+let refreshClassifySource=()=>{};
+function selectLayer(id){ if(id!==state.selectedId)pointEditor.cancelDraft(); state.selectedId=id; pointEditor.render(); refreshClassifySource(); const l=selected(); renderLayers(); $('#noSelection').hidden=!!l; $('#propertyPanel').hidden=!l; renderClassFilter(l); if(!l)return;
+  $('#selectedType').textContent=l.isSurface?'LANDXML SURFACE':l.type.toUpperCase(); $('#selectedName').textContent=l.name; $('#layerName').value=l.name; $('#elevationGroup').hidden=l.type!=='dxf'; $('#dxfDetail').hidden=l.type!=='dxf'; $('#pointSizeRow').hidden=l.type!=='point'; $('#colorModeRow').hidden=l.type!=='point'; $('#meshDisplayRow').hidden=!l.isSurface;$('#meshColorRow').hidden=!l.isSurface; $('#colorLegend').hidden=l.type!=='point'&&!l.isSurface; $('#elevation').value=l.elevation; $('#elevationRange').value=Math.max(-50,Math.min(50,l.elevation)); $('#visibleToggle').checked=l.object.visible;$('#visibleToggle').disabled=Boolean(l.ortho?.crsMismatch); $('#elementCount').textContent=l.skip>1?`${l.count.toLocaleString()} / ${l.totalCount.toLocaleString()}`:l.count.toLocaleString();
+  $('#focusInfo').hidden=!l.focusTrimmed;$('#zBounds').textContent=`${fmt(l.sourceBox.min.z+(l.type==='dxf'?l.elevation:0))} — ${fmt(l.sourceBox.max.z+(l.type==='dxf'?l.elevation:0))} m`; const mat=firstMaterial(l.object); const opacity=mat?.opacity??1; $('#opacity').value=opacity; $('#opacityValue').textContent=`${Math.round(opacity*100)}%`; if(l.type==='point'){ $('#pointSize').value=mat.size;$('#pointSizeValue').textContent=`${mat.size.toFixed(1)} px`;$('#colorMode').value=l.colorMode;renderColorLegend(l.colorMode,l.object.geometry.userData.colorSets); }else if(l.isSurface){$('#meshDisplayMode').value=l.surfaceDisplayMode;$('#meshColor').value=l.surfaceColor;renderColorLegend(l.surfaceDisplayMode==='elevation'?'elevation':'solid')}
+  renderOrthoSettings(l);
   if(l.type==='dxf')renderDxfDetails(l);
 }
 function renderDxfDetails(layer){const groups=layer.object.userData.cadLayers||[];if(groups[0])$('#dxfColor').value=groups[0].userData.color||'#ff6b5d';$('#dxfLayerList').innerHTML=groups.map((g,i)=>`<div class="dxf-layer-row"><button data-dxf-visible="${i}" class="dxf-eye ${g.visible?'on':''}">${g.visible?'●':'○'}</button><button data-dxf-focus="${i}" class="dxf-layer-name"><b>${escapeHtml(g.name)}</b><span>${g.userData.entityCount} entities</span></button><input data-dxf-color="${i}" type="color" value="${g.userData.color||'#ff6b5d'}"></div>`).join('');$('#dxfLayerList').querySelectorAll('[data-dxf-visible]').forEach(b=>b.addEventListener('click',()=>{const g=groups[+b.dataset.dxfVisible];g.visible=!g.visible;renderDxfDetails(layer);invalidate()}));$('#dxfLayerList').querySelectorAll('[data-dxf-focus]').forEach(b=>b.addEventListener('click',()=>fitBox(new THREE.Box3().setFromObject(groups[+b.dataset.dxfFocus]))));$('#dxfLayerList').querySelectorAll('[data-dxf-color]').forEach(input=>input.addEventListener('input',()=>setDxfGroupColor(groups[+input.dataset.dxfColor],input.value)));}
 function setDxfGroupColor(group,color){group.userData.color=color;group.traverse(o=>{if(o.userData?.dxfEntity){o.userData.baseColor=color;o.material.color.set(o===state.selectedEntity?'#fff06a':color)}});invalidate()}
 function setDxfFileColor(layer,color){(layer.object.userData.cadLayers||[]).forEach(g=>setDxfGroupColor(g,color));renderDxfDetails(layer)}
-function renderColorLegend(mode){const el=$('#colorLegend');if(mode==='elevation')el.innerHTML='<div class="elevation-ramp"></div><div><span>ต่ำ</span><span>สูง</span></div>';else if(mode==='classification')el.innerHTML='<div class="class-key"><i class="ground"></i>Ground <i class="veg"></i>Vegetation <i class="building"></i>Building <i class="water"></i>Water</div>';else if(mode==='solid')el.innerHTML='<small>สีเดียวและความโปร่งใสช่วยเปรียบเทียบพื้นผิวซ้อนกัน</small>';else el.innerHTML='<small>RGB จากข้อมูลสีที่บันทึกในไฟล์</small>'}
+function renderColorLegend(mode,sets={}){
+  const el=$('#colorLegend');
+  if(mode==='elevation')el.innerHTML='<div class="elevation-ramp"></div><div><span>ต่ำ</span><span>สูง</span></div>';
+  else if(mode==='classification'){
+    const present=(...codes)=>!sets.classesPresent||codes.some(code=>sets.classesPresent[code]);
+    const items=[
+      present(2)?'<i class="ground"></i>Ground':'',
+      present(3,4,5)?'<i class="veg"></i>Vegetation':'',
+      present(6)?'<i class="building"></i>Building':'',
+      present(11)?'<i style="background:#f58223"></i>Road':'',
+      present(9)?'<i class="water"></i>Water':'',
+      sets.classesPresent&&present(0,1)?'<i style="background:#bebebe"></i>Unclassified':'',
+      sets.sandStockpile?'<i style="background:#ffc31f"></i>Sand stockpile':'',
+      sets.possibleStockpile?'<i style="background:#f5a82c"></i>Possible stockpile':'',
+    ];
+    el.innerHTML='<div class="class-key">'+items.filter(Boolean).join(' ')+'</div>';
+  }else if(mode==='solid')el.innerHTML='<small>สีเดียวและความโปร่งใสช่วยเปรียบเทียบพื้นผิวซ้อนกัน</small>';
+  else el.innerHTML='<small>RGB จากข้อมูลสีที่บันทึกในไฟล์</small>';
+}
+function getClassFilter(layer){
+  const geometry=layer?.object.geometry;
+  const classes=geometry?.userData.pointClasses;
+  if(!classes?.length)return null;
+  if(!layer.classFilter){
+    const counts=new Map();
+    const classifiedCounts=geometry.userData.colorSets?.classesPresent;
+    if(classifiedCounts){
+      classifiedCounts.forEach((count,code)=>{if(count)counts.set(code,count);});
+    }else{
+      for(const code of classes)counts.set(code,(counts.get(code)||0)+1);
+    }
+    layer.classFilter={classes,counts:new Map([...counts].sort(([a],[b])=>a-b)),hidden:new Set(),shown:classes.length};
+  }
+  return layer.classFilter;
+}
+function classFilterLabel(code,colors){
+  if(code===POSSIBLE_STOCKPILE)return 'Possible stockpile';
+  if(code===64&&colors.sandStockpile)return 'Sand stockpile';
+  return `${code} · ${classLabels[code]||'Class'}`;
+}
+function renderClassFilter(layer){
+  const panel=$('#pointClassFilter'),rows=$('#pointClassRows'),filter=getClassFilter(layer);
+  panel.hidden=!filter;
+  rows.replaceChildren();
+  if(!filter)return;
+  const colors=layer.object.geometry.userData.colorSets;
+  for(const [code,count] of filter.counts){
+    const row=document.createElement('div'),label=document.createElement('label');
+    const checkbox=document.createElement('input'),swatch=document.createElement('i');
+    const name=classFilterLabel(code,colors);
+    checkbox.type='checkbox';
+    checkbox.value=String(code);
+    checkbox.checked=!filter.hidden.has(code);
+    swatch.style.backgroundColor=`rgb(${(code===64&&colors.sandStockpile?stockpileColor:classPalette[code]||[175,175,175]).join(',')})`;
+    label.append(checkbox,swatch,name);
+    const number=document.createElement('small'),only=document.createElement('button');
+    number.textContent=count.toLocaleString();
+    only.type='button';
+    only.dataset.onlyClass=String(code);
+    only.setAttribute('aria-label',$('#uiLanguage').value==='en'?`Show only ${name}`:`แสดงเฉพาะ ${name}`);
+    only.textContent='เฉพาะ';
+    row.append(label,number,only);
+    rows.append(row);
+  }
+  updateClassFilterCount(filter);
+  translateUiRoot(panel);
+}
+function updateClassFilterCount(filter){
+  const english=$('#uiLanguage').value==='en';
+  const shown=filter.shown.toLocaleString(),total=filter.classes.length.toLocaleString();
+  $('#pointClassCount').textContent=english?`Visible points ${shown} / ${total}`:`จุดที่แสดง ${shown} / ${total}`;
+}
+function rebuildPointVisibility(layer,filter=getClassFilter(layer)){
+  const geometry=layer.object.geometry;
+  const size=geometry.attributes.position.count;
+  const deleted=geometry.userData.deletedPoints;
+  let count=size;
+  if(deleted || filter?.hidden.size || geometry.index){
+    if(!geometry.index){
+      const indices=size<=65536?new Uint16Array(size):new Uint32Array(size);
+      geometry.setIndex(new THREE.BufferAttribute(indices,1).setUsage(THREE.DynamicDrawUsage));
+    }
+    const index=geometry.index;
+    const visible=new Uint8Array(65536).fill(1);
+    for(const code of filter?.hidden || [])visible[code]=0;
+    count=0;
+    for(let i=0;i<size;i++){
+      if(!deleted?.[i] && (!filter || visible[filter.classes[i]]))index.array[count++]=i;
+    }
+    if(count){
+      index.clearUpdateRanges();
+      index.addUpdateRange(0,count);
+      index.needsUpdate=true;
+    }
+  }
+  geometry.setDrawRange(0,count);
+  if(filter){
+    filter.shown=count;
+    updateClassFilterCount(filter);
+  }
+  invalidate();
+}
+function applyClassFilter(layer,filter){
+  rebuildPointVisibility(layer,filter);
+  const {hidden}=filter;
+  for(const input of $('#pointClassRows').querySelectorAll('input')){
+    input.checked=!hidden.has(Number(input.value));
+  }
+}
+$('#pointClassFilter').addEventListener('change',event=>{
+  if(event.target.type!=='checkbox')return;
+  const layer=selected(),filter=getClassFilter(layer);
+  if(!filter)return;
+  const code=Number(event.target.value);
+  if(event.target.checked)filter.hidden.delete(code);
+  else filter.hidden.add(code);
+  applyClassFilter(layer,filter);
+});
+$('#pointClassFilter').addEventListener('click',event=>{
+  const button=event.target.closest('button');
+  if(!button)return;
+  const layer=selected(),filter=getClassFilter(layer);
+  if(!filter)return;
+  const hidden=filter.hidden;
+  hidden.clear();
+  if(button.dataset.classFilter!=='all'){
+    const only=Number(button.dataset.onlyClass);
+    for(const code of filter.counts.keys())if(code!==only)hidden.add(code);
+  }
+  applyClassFilter(layer,filter);
+});
+$('#uiLanguage').addEventListener('change',()=>renderClassFilter(selected()));
+
 function setPointColorMode(layer,mode){
   const geometry=layer.object.geometry,sets=geometry?.userData?.colorSets;if(!sets)return;
   if(!sets[mode]){toast(mode==='rgb'?'ไฟล์นี้ไม่มีข้อมูลสี RGB':'ไฟล์นี้ไม่มีข้อมูล Classification',true);$('#colorMode').value=layer.colorMode;return}
-  geometry.setAttribute('color',new THREE.BufferAttribute(sets[mode],3,true));geometry.attributes.color.needsUpdate=true;layer.colorMode=mode;renderColorLegend(mode);invalidate();
+  geometry.setAttribute('color',new THREE.BufferAttribute(sets[mode],3,true));geometry.attributes.color.needsUpdate=true;layer.colorMode=mode;renderColorLegend(mode,sets);invalidate();
 }
 function setSurfaceDisplay(layer,mode){const geometry=layer.object.geometry,material=firstMaterial(layer.object);if(!geometry||!material)return;if(mode==='elevation'){const colors=geometry.userData.surfaceColorSets?.elevation;if(!colors){toast('Surface นี้ไม่มีข้อมูลระดับสำหรับสร้างเฉดสี',true);return}geometry.setAttribute('color',new THREE.BufferAttribute(colors,3,true));material.vertexColors=true;material.color.set(0xffffff)}else{material.vertexColors=false;material.color.set(layer.surfaceColor)}material.needsUpdate=true;layer.surfaceDisplayMode=mode;renderColorLegend(mode==='elevation'?'elevation':'solid');invalidate()}
 function firstMaterial(obj){ let found; obj.traverse(o=>{if(!found&&o.material) found=Array.isArray(o.material)?o.material[0]:o.material;}); return found; }
@@ -463,19 +880,28 @@ $('#elevation').addEventListener('input',e=>setElevation(e.target.value)); $('#e
 document.querySelectorAll('[data-nudge]').forEach(b=>b.addEventListener('click',()=>setElevation((selected()?.elevation||0)+Number(b.dataset.nudge)))); $('#resetElevation').addEventListener('click',()=>setElevation(0));
 $('#layerName').addEventListener('change',e=>{ const l=selected(); if(l){l.name=e.target.value.trim()||l.name;renderLayers();selectLayer(l.id);} });
 $('#visibleToggle').addEventListener('change',e=>{ const l=selected(); if(l){l.object.visible=e.target.checked;renderLayers();invalidate();} });
-$('#opacity').addEventListener('input',e=>{const l=selected(); if(!l)return; const v=+e.target.value; allMaterials(l.object,m=>{m.transparent=v<1;m.opacity=v;m.needsUpdate=true}); $('#opacityValue').textContent=`${Math.round(v*100)}%`;invalidate();});
+$('#opacity').addEventListener('input',e=>{const l=selected(); if(!l)return; const v=+e.target.value; allMaterials(l.object,m=>{m.transparent=Boolean(l.ortho)||v<1;m.opacity=v;m.needsUpdate=true}); $('#opacityValue').textContent=`${Math.round(v*100)}%`;invalidate();});
 $('#colorMode').addEventListener('change',e=>{const l=selected();if(l?.type==='point')setPointColorMode(l,e.target.value)});
 $('#meshDisplayMode').addEventListener('change',e=>{const l=selected();if(l?.isSurface)setSurfaceDisplay(l,e.target.value)});
 $('#meshColor').addEventListener('input',e=>{const l=selected();if(!l?.isSurface)return;l.surfaceColor=e.target.value;if(l.surfaceDisplayMode==='solid')allMaterials(l.object,m=>{m.color.set(l.surfaceColor);m.needsUpdate=true});invalidate()});
 $('#dxfColor').addEventListener('input',e=>{const l=selected();if(l?.type==='dxf')setDxfFileColor(l,e.target.value)});
 $('#pointSize').addEventListener('input',e=>{const l=selected(),v=+e.target.value;if(l){allMaterials(l.object,m=>{if(m.isPointsMaterial)m.size=v});$('#pointSizeValue').textContent=`${v.toFixed(1)} px`;invalidate()}});
-function removeLayerById(id){const l=state.layers.find(x=>x.id===id);if(!l)return;scene.remove(l.object);dispose(l.object);state.layers=state.layers.filter(x=>x!==l);if(state.selectedId===id){state.selectedId=null;selectLayer(null)}else renderLayers();if(!state.layers.length)$('#welcome').hidden=false;$('#coordinateWarning').hidden=true;invalidate();toast(`ลบ ${l.name} แล้ว`)}
+function removeLayerById(id){const l=state.layers.find(x=>x.id===id);if(!l)return;scene.remove(l.object);if(l.ortho)l.object.material.map.dispose();dispose(l.object);state.layers=state.layers.filter(x=>x!==l);refreshOrthoLayers();if(state.selectedId===id){state.selectedId=null;selectLayer(null)}else renderLayers();if(!state.layers.length)$('#welcome').hidden=false;$('#coordinateWarning').hidden=true;invalidate();toast(`ลบ ${l.name} แล้ว`)}
 $('#removeLayer').addEventListener('click',()=>{const l=selected();if(l)removeLayerById(l.id)});
 function dispose(obj){obj.traverse(o=>{o.geometry?.disposeBoundsTree?.();o.geometry?.dispose();if(o.material)(Array.isArray(o.material)?o.material:[o.material]).forEach(m=>m.dispose())})}
 function syncOriginFields(){ $('#originX').value=state.origin.x.toFixed(3);$('#originY').value=state.origin.y.toFixed(3);$('#originZ').value=state.origin.z.toFixed(3); }
 $('#applyOrigin').addEventListener('click',()=>{state.origin.set(+$(' #originX'.trim()).value||0,+$('#originY').value||0,+$('#originZ').value||0);state.layers.forEach(updateLayerTransform);if(hasOsmBackground()||imageryGroup.children.length||terrainGroup.children.length||regionalTerrainGroup.children.length){clearBackground();clearImagery();clearTerrain();clearRegionalTerrain();toast('อัปเดต Local Origin แล้ว · กรุณาโหลด DEM และพื้นหลังภูมิศาสตร์ใหม่')}else toast('อัปเดต Local Origin แล้ว');fitAll();});
 function fitBox(box){if(box.isEmpty())return;const size=box.getSize(new THREE.Vector3()),center=box.getCenter(new THREE.Vector3()),fov=THREE.MathUtils.degToRad(camera.fov),maxDim=Math.max(size.x,size.y,size.z,1),distance=Math.max(maxDim/(2*Math.tan(fov/2))*1.6,10);controls.target.copy(center);controls.cursor.copy(center);camera.position.copy(center).add(new THREE.Vector3(distance*.65,-distance*.65,distance*.55));camera.near=Math.max(distance/1e5,.01);camera.far=Math.max(distance*100,1e4);camera.updateProjectionMatrix();pivotVisual.visible=false;controls.update();invalidate()}
-function fitLayer(layer){if(!layer)return;if(layer.focusBox){const box=layer.focusBox.clone().translate(layer.object.position);fitBox(box)}else fitBox(new THREE.Box3().setFromObject(layer.object))}
+function fitLayer(layer){
+  if(!layer)return;
+  if(layer.ortho||!layer.focusBox){
+    fitBox(new THREE.Box3().setFromObject(layer.object));
+    return;
+  }
+  // focusBox is already in project coordinates, including the geometry anchor.
+  const projectToView=layer.object.position.clone().sub(layer.anchor||originZero);
+  fitBox(layer.focusBox.clone().translate(projectToView));
+}
 function fitAll(){if(!state.layers.length)return;const box=new THREE.Box3();state.layers.filter(l=>l.object.visible).forEach(l=>box.expandByObject(l.object));fitBox(box)}
 function analyzeCoordinateAlignment(layer,previousBox){
   if(previousBox.isEmpty()||layer.sourceBox.isEmpty())return;const a=previousBox,b=layer.sourceBox,ca=a.getCenter(new THREE.Vector3()),cb=b.getCenter(new THREE.Vector3()),sa=a.getSize(new THREE.Vector3()),sb=b.getSize(new THREE.Vector3());
@@ -498,7 +924,7 @@ function nearestVertex(hit){
 }
 function pickPointCloudFast(objects,threshold){
   const ray=raycaster.ray,point=new THREE.Vector3(),offset=new THREE.Vector3(),closest=new THREE.Vector3();let best=null,bestDistance=Infinity;
-  for(const root of objects){root.updateMatrixWorld(true);root.traverse(o=>{const position=o.isPoints?o.geometry?.attributes?.position:null;if(!position)return;const step=Math.max(1,Math.ceil(position.count/150000));for(let i=0;i<position.count;i+=step){point.fromBufferAttribute(position,i).applyMatrix4(o.matrixWorld);offset.copy(point).sub(ray.origin);const distance=offset.dot(ray.direction);if(distance<0||distance>=bestDistance)continue;closest.copy(ray.direction).multiplyScalar(distance).add(ray.origin);if(closest.distanceToSquared(point)<=threshold*threshold){bestDistance=distance;best=point.clone()}}})}
+  for(const root of objects){root.updateMatrixWorld(true);root.traverse(o=>{const position=o.isPoints?o.geometry?.attributes?.position:null;if(!position)return;const index=o.geometry.index,count=Math.min(o.geometry.drawRange.count,index?.count??position.count);const step=Math.max(1,Math.ceil(count/150000));for(let i=0;i<count;i+=step){point.fromBufferAttribute(position,index?index.getX(i):i).applyMatrix4(o.matrixWorld);offset.copy(point).sub(ray.origin);const distance=offset.dot(ray.direction);if(distance<0||distance>=bestDistance)continue;closest.copy(ray.direction).multiplyScalar(distance).add(ray.origin);if(closest.distanceToSquared(point)<=threshold*threshold){bestDistance=distance;best=point.clone()}}})}
   return best?{point:best,kind:'POINT',distance:bestDistance}:null;
 }
 function pickModelPoint(e,targetSnap='surface',allowGround=true,surfaceOnly=false){
@@ -515,7 +941,9 @@ function setNavigationPivot(point,announce=true){controls.target.copy(point);con
 function setSkyEnabled(enabled){state.skyEnabled=enabled;skyDome.visible=enabled;scene.background=enabled?skyBackground:darkBackground;scene.fog.color.set(enabled?0xb8d3df:0x07100f);scene.fog.density=enabled ? .00012 : .00035;$('#skyBtn').classList.toggle('active',enabled);$('#skyBtn').setAttribute('aria-pressed',String(enabled));localStorage.setItem('survey-cloud-sky',enabled?'1':'0');invalidate()}
 function setAutoPivot(enabled){state.autoPivot=enabled;$('#autoPivotBtn').classList.toggle('active',enabled);$('#autoPivotBtn').setAttribute('aria-pressed',String(enabled));localStorage.setItem('survey-cloud-auto-pivot',enabled?'1':'0');if(enabled){state.pivotMode=false;$('#pivotBtn').classList.remove('active');renderer.domElement.classList.remove('pivoting');pivotVisual.visible=false}invalidate()}
 function choosePivotAt(e){const pick=pickModelPoint(e,'surface');if(!pick)return;setAutoPivot(false);setNavigationPivot(pick.point);state.pivotMode=false;$('#pivotBtn').classList.remove('active');renderer.domElement.classList.remove('pivoting')}
-function autoPivotAt(e){if(!state.autoPivot||e.button!==0||state.measuring||state.volumeMode||state.earthworkDrawing||state.profileMode||state.calibratingTerrain||state.pivotMode)return;const pick=pickModelPoint(e,'surface',false);if(pick)setNavigationPivot(pick.point,false)}
+function measurementWorkspaceActive(){return !$('#measurementTools').hidden;}
+function hasMeasurementMode(){return state.measuring||state.volumeMode||state.earthworkDrawing||state.profileMode;}
+function autoPivotAt(e){if(pointEditor.drawing()||!state.autoPivot||e.button!==0||(measurementWorkspaceActive()&&hasMeasurementMode())||(!$('#coordinatesTools').hidden&&state.calibratingTerrain)||state.pivotMode)return;const pick=pickModelPoint(e,'surface',false);if(pick)setNavigationPivot(pick.point,false)}
 function clearDxfEntitySelection(){if(state.selectedEntity){state.selectedEntity.material.color.set(state.selectedEntity.userData.baseColor||'#ff6b5d');state.selectedEntity=null}$('#entityInfo').innerHTML='<span>SELECTED ENTITY</span><p>คลิกเส้น DXF บน Viewer เพื่อดูรายละเอียด</p>';invalidate()}
 function selectDxfAt(e){mouse.copy(eventMouse(e));raycaster.setFromCamera(mouse,camera);const distance=camera.position.distanceTo(controls.target);raycaster.params.Line.threshold=Math.max(distance/150,.08);raycaster.params.Points.threshold=Math.max(distance/150,.08);const dxfLayers=state.layers.filter(l=>l.type==='dxf'&&l.object.visible);const hit=raycaster.intersectObjects(dxfLayers.map(l=>l.object),true).find(h=>h.object.userData?.dxfEntity);if(!hit){clearDxfEntitySelection();return}clearDxfEntitySelection();const entity=hit.object;state.selectedEntity=entity;entity.material.color.set('#fff06a');const owner=dxfLayers.find(l=>{let o=entity;while(o){if(o===l.object)return true;o=o.parent}return false});if(owner)selectLayer(owner.id);const u=entity.userData;$('#entityInfo').innerHTML=`<span>SELECTED ENTITY</span><div><b>${escapeHtml(u.type)}</b><small>Layer: ${escapeHtml(u.layer)} · Handle: ${escapeHtml(String(u.handle))}</small></div>`;invalidate()}
 function clearMeasureGraphics(){measureGroup.traverse(o=>{o.geometry?.dispose();if(o.material)(Array.isArray(o.material)?o.material:[o.material]).forEach(m=>m.dispose())});measureGroup.clear();state.measurePreview=null;state.snapPoint=null}
@@ -548,7 +976,7 @@ function useSelectedDxfBoundary(){const entity=state.selectedEntity,position=ent
 function polygonArea(points){let sum=0;for(let i=0,j=points.length-1;i<points.length;j=i++)sum+=points[j].x*points[i].y-points[i].x*points[j].y;return Math.abs(sum)/2}
 function pointInPolygon(x,y,points){let inside=false;for(let i=0,j=points.length-1;i<points.length;j=i++){const a=points[i],b=points[j],cross=(a.y>y)!==(b.y>y)&&x<(b.x-a.x)*(y-a.y)/(b.y-a.y)+a.x;if(cross)inside=!inside}return inside}
 function fitBasePlane(points){const cx=points.reduce((s,p)=>s+p.x,0)/points.length,cy=points.reduce((s,p)=>s+p.y,0)/points.length;let xx=0,xy=0,yy=0,xz=0,yz=0,zs=0;for(const p of points){const x=p.x-cx,y=p.y-cy;xx+=x*x;xy+=x*y;yy+=y*y;xz+=x*p.z;yz+=y*p.z;zs+=p.z}const n=points.length,det=xx*yy-xy*xy;let a=0,b=0;if(Math.abs(det)>1e-12){a=(xz*yy-yz*xy)/det;b=(yz*xx-xz*xy)/det}const c=zs/n;return(x,y)=>a*(x-cx)+b*(y-cy)+c}
-function buildPointSurfaceBins(points,minX,minY,cell){const bins=new Map(),v=new THREE.Vector3();for(const layer of state.layers.filter(l=>l.type==='point'&&l.object.visible)){layer.object.updateMatrixWorld(true);layer.object.traverse(o=>{const position=o.isPoints?o.geometry?.attributes?.position:null;if(!position)return;for(let i=0;i<position.count;i++){v.fromBufferAttribute(position,i).applyMatrix4(o.matrixWorld);if(!pointInPolygon(v.x,v.y,points))continue;const ix=Math.floor((v.x-minX)/cell),iy=Math.floor((v.y-minY)/cell),key=`${ix},${iy}`,bin=bins.get(key)||{sum:0,count:0};bin.sum+=v.z;bin.count++;bins.set(key,bin)}})}return bins}
+function buildPointSurfaceBins(points,minX,minY,cell){const bins=new Map(),v=new THREE.Vector3();for(const layer of state.layers.filter(l=>l.type==='point'&&l.object.visible)){layer.object.updateMatrixWorld(true);layer.object.traverse(o=>{const position=o.isPoints?o.geometry?.attributes?.position:null;if(!position)return;for(let i=0;i<position.count;i++){if(o.geometry.userData.deletedPoints?.[i])continue;v.fromBufferAttribute(position,i).applyMatrix4(o.matrixWorld);if(!pointInPolygon(v.x,v.y,points))continue;const ix=Math.floor((v.x-minX)/cell),iy=Math.floor((v.y-minY)/cell),key=`${ix},${iy}`,bin=bins.get(key)||{sum:0,count:0};bin.sum+=v.z;bin.count++;bins.set(key,bin)}})}return bins}
 function calculateStockpileVolume(){
   const points=state.volumePoints;
   if(points.length<3){toast('กรุณากำหนดขอบเขตอย่างน้อย 3 จุด',true);return}
@@ -590,7 +1018,7 @@ function clearProfile(){state.profilePoints=[];state.profileResult=null;disposeG
 function toggleProfile(on){if(on&&state.measuring)toggleMeasure(false);if(on&&state.volumeMode)toggleVolume(false);if(on&&!$('#earthworkPanel').hidden)toggleEarthwork(false);if(on&&state.pivotMode){state.pivotMode=false;$('#pivotBtn').classList.remove('active');renderer.domElement.classList.remove('pivoting')}state.profileMode=on;$('#profilePanel').hidden=!on;$('#profileBtn').classList.toggle('active',on);renderer.domElement.classList.toggle('profiling',on);controls.enabled=true;if(!on)clearProfile()}
 function createSurfaceSampler(radius){
   const meshes=[],bins=new Map(),cell=Math.max(radius,.05),v=new THREE.Vector3(),bounds=new THREE.Box3();
-  for(const layer of state.layers.filter(l=>l.object.visible&&(l.type==='mesh'||l.type==='point'))){bounds.expandByObject(layer.object);layer.object.updateMatrixWorld(true);layer.object.traverse(o=>{if(o.isMesh)meshes.push(o);const position=o.isPoints?o.geometry?.attributes?.position:null;if(!position)return;for(let i=0;i<position.count;i++){v.fromBufferAttribute(position,i).applyMatrix4(o.matrixWorld);const ix=Math.floor(v.x/cell),iy=Math.floor(v.y/cell),key=`${ix},${iy}`,bin=bins.get(key)||{sum:0,count:0,x:(ix+.5)*cell,y:(iy+.5)*cell};bin.sum+=v.z;bin.count++;bins.set(key,bin)}})}
+  for(const layer of state.layers.filter(l=>l.object.visible&&(l.type==='mesh'||l.type==='point'))){bounds.expandByObject(layer.object);layer.object.updateMatrixWorld(true);layer.object.traverse(o=>{if(o.isMesh)meshes.push(o);const position=o.isPoints?o.geometry?.attributes?.position:null;if(!position)return;for(let i=0;i<position.count;i++){if(o.geometry.userData.deletedPoints?.[i])continue;v.fromBufferAttribute(position,i).applyMatrix4(o.matrixWorld);const ix=Math.floor(v.x/cell),iy=Math.floor(v.y/cell),key=`${ix},${iy}`,bin=bins.get(key)||{sum:0,count:0,x:(ix+.5)*cell,y:(iy+.5)*cell};bin.sum+=v.z;bin.count++;bins.set(key,bin)}})}
   const top=Number.isFinite(bounds.max.z)?bounds.max.z+Math.max(bounds.getSize(new THREE.Vector3()).z,.1)+10:100000;
   return (x,y)=>{const meshZ=surfaceHeightAt(meshes,x,y,top);if(meshZ!=null)return meshZ;const ix=Math.floor(x/cell),iy=Math.floor(y/cell),range=Math.max(1,Math.ceil(radius/cell));let best=null,bestD=(radius+cell*.72)**2;for(let dx=-range;dx<=range;dx++)for(let dy=-range;dy<=range;dy++){const p=bins.get(`${ix+dx},${iy+dy}`);if(!p)continue;const d=(p.x-x)**2+(p.y-y)**2;if(d<=bestD){bestD=d;best=p}}return best?best.sum/best.count:null};
 }
@@ -633,10 +1061,117 @@ $('#skyBtn').addEventListener('click',()=>setSkyEnabled(!state.skyEnabled));
 setSkyEnabled(localStorage.getItem('survey-cloud-sky')!=='0');
 $('#autoPivotBtn').addEventListener('click',()=>setAutoPivot(!state.autoPivot));
 setAutoPivot(localStorage.getItem('survey-cloud-auto-pivot')!=='0');
-$('#pivotBtn').addEventListener('click',()=>{if(state.measuring)toggleMeasure(false);if(state.volumeMode)toggleVolume(false);if(state.profileMode)toggleProfile(false);state.pivotMode=!state.pivotMode;if(state.pivotMode)setAutoPivot(false);$('#pivotBtn').classList.toggle('active',state.pivotMode);renderer.domElement.classList.toggle('pivoting',state.pivotMode);if(state.pivotMode)toast('คลิกตำแหน่งที่ต้องการใช้เป็นศูนย์กลางใหม่')});
+$('#pivotBtn').addEventListener('click',()=>{if(measurementWorkspaceActive()){if(state.measuring)toggleMeasure(false);if(state.volumeMode)toggleVolume(false);if(state.profileMode)toggleProfile(false);}state.pivotMode=!state.pivotMode;if(state.pivotMode)setAutoPivot(false);$('#pivotBtn').classList.toggle('active',state.pivotMode);renderer.domElement.classList.toggle('pivoting',state.pivotMode);if(state.pivotMode)toast('คลิกตำแหน่งที่ต้องการใช้เป็นศูนย์กลางใหม่')});
 document.querySelectorAll('[data-axis]').forEach(b=>b.addEventListener('click',()=>{state.measureAxis=b.dataset.axis;document.querySelectorAll('[data-axis]').forEach(x=>x.classList.toggle('active',x===b));clearMeasure()}));
 document.querySelectorAll('[data-target-snap]').forEach(b=>b.addEventListener('click',()=>{state.measureTarget=b.dataset.targetSnap;document.querySelectorAll('[data-target-snap]').forEach(x=>x.classList.toggle('active',x===b));clearMeasure()}));
-let previewTimer=0,lastPreviewEvent=null;renderer.domElement.addEventListener('pointermove',e=>{if(!state.measuring)return;lastPreviewEvent={clientX:e.clientX,clientY:e.clientY};if(previewTimer)return;previewTimer=setTimeout(()=>{previewTimer=0;if(!state.measuring||!lastPreviewEvent)return;const pick=pickModelPoint(lastPreviewEvent,state.measureTarget,false);if(!pick)return;if(state.measureStart)updateMeasurePreview(pick.point,pick.kind);else showSnapPreview(pick)},75)});
-renderer.domElement.addEventListener('dblclick',e=>{if(!state.measuring&&!state.volumeMode&&!state.profileMode)choosePivotAt(e)});
-renderer.domElement.addEventListener('pointerdown',e=>{pointerDown={x:e.clientX,y:e.clientY};autoPivotAt(e)});renderer.domElement.addEventListener('pointerup',e=>{if(!pointerDown||Math.hypot(e.clientX-pointerDown.x,e.clientY-pointerDown.y)>4)return;if(state.calibratingTerrain){mouse.copy(eventMouse(e));raycaster.setFromCamera(mouse,camera);const terrainHit=raycaster.intersectObjects(terrainGroup.children,true)[0];if(!terrainHit){toast('ไม่พบผิว DEM ที่ตำแหน่งนี้ กรุณาคลิกใหม่',true);return}const actual=Number($('#controlElevation').value),displayed=terrainHit.point.z+state.origin.z,newOffset=terrainVerticalOffset+actual-displayed;state.calibratingTerrain=false;renderer.domElement.classList.remove('terrain-calibrating');applyTerrainOffset(newOffset,'control');$('#verticalStatus').textContent+=` · DEM ${displayed.toFixed(3)} → Control ${actual.toFixed(3)} m`;return}if(state.pivotMode){choosePivotAt(e);return}if(state.volumeMode){const volumePick=pickModelPoint(e,'surface',false,true);if(!volumePick){toast('ไม่พบพื้นผิวสำหรับจุดขอบเขต',true);return}state.volumePoints.push(volumePick.point);updateVolumeGraphics();return}if(state.earthworkDrawing){const boundaryPick=pickModelPoint(e,'surface',false,true);if(!boundaryPick){toast('ไม่พบพื้นผิวสำหรับจุดขอบเขต',true);return}state.earthworkPoints.push(boundaryPick.point);updateEarthworkGraphics();return}if(state.profileMode){const profilePick=pickModelPoint(e,'surface',false,true);if(!profilePick){toast('ไม่พบพื้นผิวสำหรับ Alignment',true);return}state.profilePoints.push(profilePick.point);updateProfileGraphics();return}if(!state.measuring){selectDxfAt(e);return}const pick=pickModelPoint(e,state.measureTarget,false);if(!pick){toast('ไม่พบพื้นผิวใกล้ตำแหน่งเมาส์',true);return}const point=pick.point;if(!state.measureStart){clearMeasureGraphics();state.measureStart=point;measureGroup.add(marker(point,0xffffff));$('#measureHint').textContent=`${pick.kind} · จุดเริ่ม E ${fmt(point.x+state.origin.x)} · N ${fmt(point.y+state.origin.y)} · Z ${fmt(point.z+state.origin.z)} · เลื่อนเมาส์ไปยังจุดปลาย`;invalidate()}else finishMeasure(point)});
+let previewTimer=0,lastPreviewEvent=null;renderer.domElement.addEventListener('pointermove',e=>{if(!measurementWorkspaceActive()||!state.measuring)return;lastPreviewEvent={clientX:e.clientX,clientY:e.clientY};if(previewTimer)return;previewTimer=setTimeout(()=>{previewTimer=0;if(!measurementWorkspaceActive()||!state.measuring||!lastPreviewEvent)return;const pick=pickModelPoint(lastPreviewEvent,state.measureTarget,false);if(!pick)return;if(state.measureStart)updateMeasurePreview(pick.point,pick.kind);else showSnapPreview(pick)},75)});
+renderer.domElement.addEventListener('dblclick',e=>{if(!pointEditor.drawing()&&(!measurementWorkspaceActive()||!hasMeasurementMode()))choosePivotAt(e)});
+renderer.domElement.addEventListener('pointerdown',e=>{pointerDown={x:e.clientX,y:e.clientY};autoPivotAt(e)});renderer.domElement.addEventListener('pointerup',e=>{if(!pointerDown||Math.hypot(e.clientX-pointerDown.x,e.clientY-pointerDown.y)>4)return;if(pointEditor.click(e))return;if(!$('#coordinatesTools').hidden&&state.calibratingTerrain){mouse.copy(eventMouse(e));raycaster.setFromCamera(mouse,camera);const terrainHit=raycaster.intersectObjects(terrainGroup.children,true)[0];if(!terrainHit){toast('ไม่พบผิว DEM ที่ตำแหน่งนี้ กรุณาคลิกใหม่',true);return}const actual=Number($('#controlElevation').value),displayed=terrainHit.point.z+state.origin.z,newOffset=terrainVerticalOffset+actual-displayed;state.calibratingTerrain=false;renderer.domElement.classList.remove('terrain-calibrating');applyTerrainOffset(newOffset,'control');$('#verticalStatus').textContent+=` · DEM ${displayed.toFixed(3)} → Control ${actual.toFixed(3)} m`;return}if(state.pivotMode){choosePivotAt(e);return}if(!measurementWorkspaceActive()){selectDxfAt(e);return}if(state.volumeMode){const volumePick=pickModelPoint(e,'surface',false,true);if(!volumePick){toast('ไม่พบพื้นผิวสำหรับจุดขอบเขต',true);return}state.volumePoints.push(volumePick.point);updateVolumeGraphics();return}if(state.earthworkDrawing){const boundaryPick=pickModelPoint(e,'surface',false,true);if(!boundaryPick){toast('ไม่พบพื้นผิวสำหรับจุดขอบเขต',true);return}state.earthworkPoints.push(boundaryPick.point);updateEarthworkGraphics();return}if(state.profileMode){const profilePick=pickModelPoint(e,'surface',false,true);if(!profilePick){toast('ไม่พบพื้นผิวสำหรับ Alignment',true);return}state.profilePoints.push(profilePick.point);updateProfileGraphics();return}if(!state.measuring){selectDxfAt(e);return}const pick=pickModelPoint(e,state.measureTarget,false);if(!pick){toast('ไม่พบพื้นผิวใกล้ตำแหน่งเมาส์',true);return}const point=pick.point;if(!state.measureStart){clearMeasureGraphics();state.measureStart=point;measureGroup.add(marker(point,0xffffff));$('#measureHint').textContent=`${pick.kind} · จุดเริ่ม E ${fmt(point.x+state.origin.x)} · N ${fmt(point.y+state.origin.y)} · Z ${fmt(point.z+state.origin.z)} · เลื่อนเมาส์ไปยังจุดปลาย`;invalidate()}else finishMeasure(point)});
 function fmt(v){return Number(v).toLocaleString('en-US',{minimumFractionDigits:3,maximumFractionDigits:3})}
+
+async function readClassificationMasks(file) {
+  const {text} = normalizeDxfText(await file.text());
+  const drawing = new DxfParser().parseSync(text);
+  const masks = new Map();
+  for (const entity of drawing.entities || []) {
+    const {vertices: v, extrusionDirection: normal} = entity;
+    if (!['LWPOLYLINE','POLYLINE'].includes(entity.type) || entity.inPaperSpace ||
+        entity.is3dPolyline || entity.is3dPolygonMesh || entity.isPolyfaceMesh || !v || v.length < 3) continue;
+    const closed = v.length > 3 && Math.hypot(v[0].x-v.at(-1).x,v[0].y-v.at(-1).y) < 1e-7;
+    if (!(entity.shape || entity.closed || closed)) continue;
+    const x = entity.extrusionDirectionX ?? normal?.x ?? 0;
+    const y = entity.extrusionDirectionY ?? normal?.y ?? 0;
+    const z = entity.extrusionDirectionZ ?? normal?.z ?? 1;
+    if (x || y || z !== 1 || !v.every(p => Number.isFinite(p.x) && Number.isFinite(p.y))) continue;
+    const points = dxfPolylinePoints(v, !closed, entity.elevation).map(p => [p.x,p.y]);
+    if (Math.hypot(points[0][0]-points.at(-1)[0],points[0][1]-points.at(-1)[1]) < 1e-7) points.pop();
+    const key = entity.layer || '0';
+    if (!masks.has(key)) masks.set(key,[]);
+    masks.get(key).push(points);
+  }
+  return masks;
+}
+
+function showClassificationPreview(name, {positions, classes, anchor, inScope, skip, counts}, classificationJob) {
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position',new THREE.BufferAttribute(positions,3));
+  geometry.computeBoundingBox();
+  geometry.userData.pointClasses=classes;
+  const colors = classificationColors(classes,classes.length,65535);
+  geometry.userData.colorSets = {rgb:null, elevation:elevationColors(positions,geometry.boundingBox), classification:colors,classesPresent:counts,possibleStockpile:classes.includes(POSSIBLE_STOCKPILE)};
+  geometry.setAttribute('color',new THREE.BufferAttribute(colors,3,true));
+  const pointMaterial = new THREE.PointsMaterial({size:1.2,sizeAttenuation:false,vertexColors:true});
+  const object = new THREE.Points(geometry,pointMaterial);
+  const base = new THREE.Vector3(...anchor);
+  object.position.copy(base);
+  for(const layer of state.layers) if(layer.sourceFile===classificationJob.source)layer.object.visible=false;
+  addLayer(name+' · Preview',{object,type:'point',count:classes.length,totalCount:inScope,skip,anchor:base,colorMode:'classification'});
+  const layer=selected();
+  layer.classificationJob=classificationJob;
+  pointEditor.render();
+  fitLayer(layer);
+  return layer;
+}
+
+const pointEditor=setupPointEditor({scene,canvas:renderer.domElement,camera,controls,selected,origin:state.origin,
+  refreshPoints:rebuildPointVisibility,invalidate,download:downloadBlob,toast});
+
+const workspaceTabs=[...document.querySelectorAll('.workspace-tabs [role="tab"]')];
+function selectWorkspaceTab(tab,focus=false){
+  if(tab.id!=='layersTab')pointEditor.cancelDraft();
+  for(const button of workspaceTabs){
+    const active=button===tab;
+    button.setAttribute('aria-selected',String(active));
+    button.tabIndex=active?0:-1;
+    document.getElementById(button.getAttribute('aria-controls')).hidden=!active;
+  }
+  const measuring=measurementWorkspaceActive();
+  for(const group of [measureGroup,volumeGroup,earthworkGroup,profileGroup])group.visible=measuring;
+  renderer.domElement.classList.toggle('measuring',measuring&&state.measuring);
+  renderer.domElement.classList.toggle('voluming',measuring&&(state.volumeMode||state.earthworkDrawing));
+  renderer.domElement.classList.toggle('profiling',measuring&&state.profileMode);
+  renderer.domElement.classList.toggle('terrain-calibrating',tab.id==='coordinatesTab'&&state.calibratingTerrain);
+  if(measuring&&hasMeasurementMode()&&state.pivotMode){
+    state.pivotMode=false;
+    $('#pivotBtn').classList.remove('active');
+    renderer.domElement.classList.remove('pivoting');
+  }
+  invalidate();
+  if(focus)tab.focus();
+}
+for(const tab of workspaceTabs){
+  tab.addEventListener('click',()=>selectWorkspaceTab(tab));
+  tab.addEventListener('keydown',event=>{
+    const i=workspaceTabs.indexOf(tab),n=workspaceTabs.length;
+    const key=event.key;
+    if(!['ArrowLeft','ArrowRight','Home','End'].includes(key))return;
+    event.preventDefault();
+    const next=key==='Home'?0:key==='End'?n-1:(i+(key==='ArrowRight'?1:n-1))%n;
+    selectWorkspaceTab(workspaceTabs[next],true);
+  });
+}
+const narrowWorkspace=matchMedia('(max-width: 980px)');
+function mountLayerManager(){
+  const host=narrowWorkspace.matches?$('#mobileLayerManager'):$('#layerSidebar');
+  host.append($('#layerManager'));
+}
+narrowWorkspace.addEventListener('change',mountLayerManager);
+mountLayerManager();
+
+refreshClassifySource=setupClassification({
+  readMasks:readClassificationMasks,showPreview:showClassificationPreview,palette:classPalette,
+  getSelectedFile:()=>selected()?.sourceFile,
+  openTab:()=>selectWorkspaceTab($('#classifyTab')),
+  getVisibleCodes:layer=>{
+    if(!layer||selected()!==layer)return null;
+    const filter=getClassFilter(layer);
+    return filter?[...filter.counts.keys()].filter(code=>!filter.hidden.has(code)):null;
+  },
+  focusPreview:layer=>{
+    if(!state.layers.includes(layer))return false;
+    selectLayer(layer.id);
+    fitLayer(layer);
+    return true;
+  },
+  download:downloadBlob,
+});

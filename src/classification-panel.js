@@ -1,0 +1,400 @@
+import { classLabels, POSSIBLE_STOCKPILE } from './classification.js';
+import './classification.css';
+
+const roles = {
+  skip: ['ไม่ใช้', 'Ignore'], extent: ['ขอบเขตประมวลผล', 'Process extent'],
+  road: ['ผิวถนน', 'Road surface'], vegetation: ['พืช', 'Vegetation'],
+  building: ['หลังคา', 'Building roof'],
+};
+
+function defaultRole(name) {
+  const known = {
+    DRONE_PAVED_ROAD:'road', DRONE_WOODY_VEGETATION:'vegetation', DRONE_BUILDING_ROOF:'building',
+    CLASSIFY_EXTENT:'extent',
+  };
+  return known[name.toUpperCase()] || 'skip';
+}
+
+export function setupClassification({readMasks, showPreview, palette,getSelectedFile,openTab,getVisibleCodes,focusPreview,download}) {
+  const dialog = document.createElement('section');
+  dialog.className = 'classification-dialog classification-docked';
+  dialog.setAttribute('aria-labelledby','classifyTitle');
+  dialog.innerHTML = `
+    <form id="classifyForm">
+      <header class="classification-head">
+        <h2 id="classifyTitle" data-en="Classify point cloud">จำแนก Point Cloud</h2>
+      </header>
+      <div class="classification-body">
+        <fieldset id="classifyInputs">
+          <label><span data-en="Source point cloud (.las)">Point Cloud ต้นฉบับ (.las)</span><input id="classifySource" type="file" accept=".las"></label>
+          <p id="classifyActiveSource" class="classification-help" hidden></p>
+          <p class="classification-help" data-en="Automatic mode estimates ground and classifies the full LAS. Coordinates must use metre units.">โหมดอัตโนมัติประเมินพื้นดินและจำแนกทั้งไฟล์ LAS ที่ใช้พิกัดหน่วยเมตร</p>
+          <details id="classifyReferenceMode">
+            <summary data-en="Optional reference-based mode">ตัวเลือกใช้ไฟล์อ้างอิง</summary>
+            <label class="classification-check"><input id="classifyUseReference" type="checkbox"><span data-en="Use a Ground reference and optional DXF">ใช้ Ground อ้างอิง และ DXF ถ้ามี</span></label>
+            <div id="classifyReferenceFields" hidden>
+              <label><span data-en="Ground reference (.las)">Ground อ้างอิง (.las)</span><input id="classifyGround" type="file" accept=".las"></label>
+              <label class="classification-check"><input id="classifyGroundOnly" type="checkbox"><span data-en="Use all points from a Ground-only export. Otherwise use class 2.">ใช้ทุกจุดจากไฟล์ Ground-only หากเว้นไว้จะใช้เฉพาะ Class 2</span></label>
+              <label class="classification-check"><input id="classifyCrs" type="checkbox"><span data-en="Inputs use the same projected CRS in metres and the same vertical datum.">ข้อมูลอ้างอิงใช้ระบบพิกัดฉายหน่วยเมตรและ Datum ระดับเดียวกัน</span></label>
+              <label><span data-en="DXF polygons (optional)">ขอบเขต DXF (ถ้ามี)</span><input id="classifyDxf" type="file" accept=".dxf"></label>
+              <div id="classifyMasks" class="classification-masks" hidden></div>
+            </div>
+          </details>
+          <label id="classifyDirectRow" class="classification-check" hidden><input id="classifyDirect" type="checkbox"><span data-en="Save directly to disk (recommended for large LAS files)">บันทึกลงดิสก์โดยตรง (สำหรับ LAS ขนาดใหญ่)</span></label>
+          <details id="classifyReferenceSettings" hidden>
+            <summary data-en="Ground comparison settings">การเทียบระดับ Ground</summary>
+            <div class="classification-settings">
+              <label><span data-en="Cell size (m)">ขนาด Cell (ม.)</span><select id="classifyCell"><option value=".25">0.25</option><option value=".5">0.50</option><option value="1">1.00</option></select></label>
+              <label><span data-en="Ground tolerance (m)">ช่วงต่างระดับพื้น (ม.)</span><input id="classifyTolerance" type="number" value=".12" min=".01" max=".5" step=".01" required></label>
+              <label><span data-en="Ground search radius (m)">รัศมีหา Ground (ม.)</span><input id="classifyRadius" type="number" value="3" min="1" max="5" step=".1" required></label>
+            </div>
+          </details>
+        </fieldset>
+        <div class="classification-status">
+          <p id="classifyStatus" role="status" aria-live="polite"></p>
+          <progress id="classifyProgress" max="1" hidden></progress>
+        </div>
+        <div id="classifyResult" hidden>
+          <p id="classifySummary"></p>
+          <details>
+            <summary data-en="Point totals by class">จำนวนจุดทั้งหมดแยกตามคลาส</summary>
+            <ul id="classifyCounts" class="classification-counts"></ul>
+          </details>
+        </div>
+      </div>
+      <footer class="classification-actions">
+        <button id="classifyRun" class="primary" type="submit" data-en="Classify">จำแนก</button>
+        <button id="classifyCancel" class="secondary" type="button" hidden data-en="Cancel run">ยกเลิกการจำแนก</button>
+        <button id="classifyPreview" class="secondary" type="button" hidden data-en="Zoom to result">ซูมไปยังผลจำแนก</button>
+        <button id="classifySave" class="secondary" type="button" hidden data-en="Save full LAS">บันทึก LAS ทั้งไฟล์</button>
+        <button id="classifyExportSelected" class="secondary" type="button" hidden data-en="Export visible classes">Export คลาสที่เปิดอยู่</button>
+        <a id="classifyDownload" class="secondary" hidden download data-en="Download LAS">ดาวน์โหลด LAS</a>
+      </footer>
+    </form>`;
+  document.querySelector('#classifyPanelHost').append(dialog);
+  const get = id => dialog.querySelector('#classify'+id);
+  const trigger = document.querySelector('#classifyBtn');
+  const locale = document.querySelector('#uiLanguage');
+  const texts = [...dialog.querySelectorAll('[data-en]')].map(el => [el, el.textContent]);
+  let groups = new Map(), reading = false, invalidDxf = false, maskRequest = 0;
+  let worker = null, output = null, choosingDestination = false, status = {th:'',en:''};
+  let currentSource,job,layerSource,exportKind;
+  const usesReference=()=>get('UseReference').checked;
+  const canSaveDirect = typeof window.showSaveFilePicker === 'function';
+  get('DirectRow').hidden = !canSaveDirect;
+  const lang = () => locale.value === 'en' ? 'en' : 'th';
+  const localized = (th,en) => lang() === 'th' ? th : en;
+  const num = n => n.toLocaleString(lang() === 'th' ? 'th-TH' : 'en-US');
+
+  function showStatus(th, en, error = false) {
+    status = {th,en};
+    get('Status').textContent = status[lang()];
+    get('Status').classList.toggle('error',error);
+  }
+
+  function previewResult(result){
+    if(!result.result.classes.length)return;
+    if(!focusPreview(result.previewLayer)){
+      result.previewLayer=showPreview(result.name,result.result,{source:result.source,reference:result.reference,groundOnly:result.groundOnly,settings:result.settings,masks:result.masks});
+    }
+  }
+
+  function renderResult() {
+    if (!output) return;
+    const {inScope,total,changed,covered,counts,automatic,stockpileInExport} = output.result;
+    const coverage = (100*covered/inScope).toFixed(1);
+    get('Summary').textContent = automatic?localized(
+      `ประมวลผลอัตโนมัติ ${num(inScope)} จุด · เปลี่ยนคลาส ${num(changed)} จุด`,
+      `${num(inScope)} points processed automatically · ${num(changed)} labels changed`,
+    ):localized(
+      `ในขอบเขต ${num(inScope)} / ${num(total)} จุด · เปลี่ยนคลาส ${num(changed)} จุด · มี Ground อ้างอิง ${coverage}%`,
+      `${num(inScope)} / ${num(total)} points in scope · ${num(changed)} classes changed · ${coverage}% with Ground support`,
+    );
+    if(automatic&&counts[POSSIBLE_STOCKPILE]&&!stockpileInExport) get('Summary').textContent+=localized(
+      ' · กองวัสดุที่คาดพบแสดงใน Preview สำหรับ LAS รูปแบบนี้',
+      ' · Possible stockpiles appear in the preview for this LAS format.',
+    );
+    get('Counts').replaceChildren(...counts.flatMap((count,code) => {
+      if (!count) return [];
+      const item = document.createElement('li');
+      const swatch = document.createElement('i');
+      swatch.style.background = `rgb(${(palette[code] || [175,175,175]).join(',')})`;
+      const value = document.createElement('b');
+      value.textContent = num(count);
+      if(code===POSSIBLE_STOCKPILE){
+        item.append(swatch,localized('อาจเป็นกองวัสดุ','Possible stockpile'),value);
+        return [item];
+      }
+      item.append(swatch, `${code} · ${classLabels[code] || localized('คลาสเดิม','Source class')}`,value);
+      return [item];
+    }));
+  }
+
+  function renderLanguage() {
+    for (const [el,thai] of texts) el.textContent = localized(thai,el.dataset.en);
+    for (const opt of get('Masks').querySelectorAll('option')) opt.textContent = localized(...roles[opt.value]);
+    get('Status').textContent = status[lang()];
+    renderResult();
+  }
+
+  function busy(on) {
+    get('Inputs').disabled = on;
+    get('Run').disabled = on || (usesReference()&&(reading||invalidDxf));
+    get('Save').disabled = on;
+    get('ExportSelected').disabled=on;
+    get('Cancel').hidden = !on;
+    get('Cancel').disabled = false;
+    get('Progress').hidden = !on;
+    if (on) get('Progress').removeAttribute('value');
+  }
+
+  function renderMasks() {
+    const root = get('Masks');
+    root.replaceChildren();
+    root.hidden = !groups.size;
+    for (const [layer,polygons] of groups) {
+      const row = document.createElement('label');
+      const title = document.createElement('span');
+      title.textContent = `${layer} · ${polygons.length}`;
+      const role = document.createElement('select');
+      role.dataset.layer = layer;
+      for (const [value,names] of Object.entries(roles)) role.add(new Option(localized(...names),value));
+      role.value = defaultRole(layer);
+      row.append(title,role);
+      root.append(row);
+    }
+  }
+
+  async function loadMasks() {
+    const request = ++maskRequest;
+    const file = get('Dxf').files[0];
+    reading = Boolean(file);
+    invalidDxf = false;
+    groups = new Map();
+    renderMasks();
+    busy(Boolean(worker));
+    if (!file) {
+      showStatus('','');
+      return;
+    }
+    showStatus('กำลังอ่านขอบเขต DXF…','Reading DXF polygons…');
+    try {
+      const loaded = await readMasks(file);
+      if (request !== maskRequest) return;
+      if (!loaded.size) throw new Error('DXF has no closed planar polylines.');
+      groups = loaded;
+      renderMasks();
+      showStatus('เลือกประเภทขอบเขตจากแต่ละเลเยอร์ DXF','Assign a role to each DXF layer.');
+    } catch (error) {
+      if (request !== maskRequest) return;
+      invalidDxf = true;
+      showStatus(`อ่าน DXF ไม่สำเร็จ · ${error.message}`,`DXF could not be read · ${error.message}`,true);
+    } finally {
+      if (request === maskRequest) {
+        reading = false;
+        busy(Boolean(worker));
+      }
+    }
+  }
+
+  function disposeOutput() {
+    if (!output) return;
+    if (output.url) URL.revokeObjectURL(output.url);
+    if (output.storageKey) {
+      const key = output.storageKey;
+      navigator.storage.getDirectory().then(root => root.removeEntry(key)).catch(() => {});
+    }
+  }
+
+  function onMessage({data}) {
+    if (data.type === 'progress') {
+      const progress = get('Progress');
+      if (data.total) progress.value = data.done / data.total;
+      else progress.removeAttribute('value');
+      if (data.phase === 'headers') showStatus('กำลังอ่านหัวไฟล์ LAS…','Reading LAS headers…');
+      else if (data.phase === 'estimate') showStatus(
+        `กำลังอ่านระดับจุด · ${num(data.done)} / ${num(data.total)}`,
+        `Reading point elevations · ${num(data.done)} / ${num(data.total)}`);
+      else if(data.phase === 'terrain') showStatus('กำลังประเมินพื้นดินและวัตถุ…','Estimating terrain and objects…');
+      else if (data.phase === 'ground') showStatus(
+        `กำลังอ่าน Ground · ${num(data.done)} / ${num(data.total)} จุด`,
+        `Reading Ground · ${num(data.done)} / ${num(data.total)} points`);
+      else showStatus(`กำลังจำแนก · ${num(data.done)} / ${num(data.total)} จุด`,
+        `Classifying · ${num(data.done)} / ${num(data.total)} points`);
+      return;
+    }
+    worker = null;
+    busy(false);
+    if(data.type==='done'&&exportKind==='selected'){
+      const name=data.savedName||selectedName(job.source);
+      if(data.file)download(data.file,name);
+      showStatus(`Export แล้ว ${num(data.result.exportedCount)} จุด · ${name}`,
+        `Exported ${num(data.result.exportedCount)} points · ${name}`);
+      return;
+    }
+    if (data.type === 'done') {
+      const previousPreview=exportKind==='full'?output?.previewLayer:null;
+      disposeOutput();
+      const name = data.savedName || resultName(job.source);
+      output = {...data,...job,name,previewLayer:previousPreview, url:data.file ? URL.createObjectURL(data.file) : null};
+      const link = get('Download');
+      link.hidden = !output.url;
+      get('Save').hidden = !data.previewOnly;
+      get('ExportSelected').hidden=false;
+      if (output.url) {
+        link.href = output.url;
+        link.download = name;
+      } else {
+        link.removeAttribute('href');
+      }
+      get('Result').hidden = false;
+      get('Preview').hidden = !data.result.classes.length;
+      get('Preview').disabled = false;
+      if (data.savedName) showStatus(`บันทึก ${name} แล้ว`,`Saved ${name}.`);
+      else showStatus('จำแนกเสร็จแล้ว','Classification complete.');
+      renderResult();
+      if(!previousPreview&&!document.querySelector('#classifyTools').hidden)previewResult(output);
+    } else if (data.type === 'cancelled') {
+      showStatus('ยกเลิกการจำแนกแล้ว','Classification cancelled.');
+    } else {
+      showStatus(`จำแนกไม่สำเร็จ · ${data.message}`,`Classification failed · ${data.message}`,true);
+    }
+  }
+
+  function resultName(source) {
+    return `${source.name.replace(/\.las$/i,'')}-classified.las`;
+  }
+
+  const selectedName=source=>`${source.name.replace(/\.las$/i,'')}-selected-classes.las`;
+
+  async function chooseDestination(source,reference,subset=false) {
+    const handle = await window.showSaveFilePicker({
+      suggestedName:subset?selectedName(source):resultName(source),
+      types:[{description:'LAS point cloud',accept:{'application/octet-stream':['.las']}}],
+    });
+    const selected = await handle.getFile();
+    if ([source,reference].filter(Boolean).some(file => file.name === selected.name && file.size === selected.size &&
+        file.lastModified === selected.lastModified)) {
+      throw new Error('Choose a new destination instead of either input LAS.');
+    }
+    return handle;
+  }
+
+  function selectedSource() {
+    return get('Source').files[0] || layerSource;
+  }
+
+  function syncSource() {
+    currentSource=selectedSource();
+    const label=get('ActiveSource');
+    label.hidden=!layerSource||Boolean(get('Source').files[0]);
+    label.textContent=layerSource?localized(`จาก Viewer · ${layerSource.name}`,`From viewer · ${layerSource.name}`):'';
+  }
+
+  function updateMode() {
+    const advanced=usesReference();
+    get('ReferenceFields').hidden=get('ReferenceSettings').hidden=!advanced;
+    get('Ground').required=get('Crs').required=advanced;
+    busy(Boolean(worker));
+  }
+
+  async function run(kind) {
+    const saving=Boolean(kind);
+    if(worker||choosingDestination||(!saving&&usesReference()&&(reading||invalidDxf)))return;
+    const exportCodes=kind==='selected'?getVisibleCodes(output?.previewLayer):null;
+    if(kind==='selected'&&!exportCodes?.length){
+      showStatus('เปิดผลจำแนกและเลือกอย่างน้อยหนึ่งคลาสก่อน Export','Open the result and show at least one class before exporting.',true);
+      return;
+    }
+    const source=saving?output.source:currentSource;
+    const reference=saving?output.reference:usesReference()?get('Ground').files[0]:null;
+    if(!source){
+      showStatus('เลือกไฟล์ LAS ต้นฉบับก่อน','Select a source LAS file first.',true);
+      get('Source').focus();
+      return;
+    }
+    if(!saving&&usesReference()&&!get('Form').reportValidity())return;
+    const direct=canSaveDirect&&(kind==='full'||get('Direct').checked||(kind==='selected'&&source.size>256*1024**2));
+    let destination;
+    if(direct){
+      choosingDestination=true;
+      get('Run').disabled=get('Save').disabled=true;
+      try {
+        destination=await chooseDestination(source,reference,kind==='selected');
+      } catch(error) {
+        if(error.name!=='AbortError')showStatus(
+          `เลือกไฟล์ปลายทางไม่สำเร็จ · ${error.message}`,`Could not open output file · ${error.message}`,true);
+        return;
+      } finally {
+        choosingDestination=false;
+        busy(false);
+      }
+    }
+    const masks={};
+    if(reference&&!saving){
+      for(const select of get('Masks').querySelectorAll('select')){
+        if(select.value!=='skip') (masks[select.value]??=[]).push(...groups.get(select.dataset.layer));
+      }
+    }
+    const groundOnly=saving?output.groundOnly:get('GroundOnly').checked;
+    const settings=saving?output.settings:{cell:+get('Cell').value,tolerance:+get('Tolerance').value,radius:+get('Radius').value};
+    exportKind=kind;
+    job={source,reference,groundOnly,settings,masks:saving?output.masks:masks,exportCodes,
+      ...(kind==='selected'?{previewLimit:1}:{})};
+    const previewOnly=!saving&&!reference&&!direct&&source.size>256*1024**2;
+    worker = new Worker(new URL('./classification-worker.js',import.meta.url),{type:'module'});
+    const activeWorker = worker;
+    const onFailure = () => {
+      activeWorker.terminate();
+      onMessage({data:{type:'error',message:'The classification worker stopped unexpectedly.'}});
+    };
+    worker.onerror = onFailure;
+    worker.onmessageerror = onFailure;
+    worker.onmessage = event => {
+      onMessage(event);
+      if (event.data.type !== 'progress') {
+        // Let the worker finish removing a cancelled or failed temporary export.
+        activeWorker.postMessage({type:'close'});
+      }
+    };
+    busy(true);
+    showStatus('กำลังเริ่มจำแนก…','Starting classification…');
+    worker.postMessage({type:'run',destination,previewOnly,input:job});
+  }
+  get('Form').addEventListener('submit',event=>{event.preventDefault();void run();});
+  get('Save').addEventListener('click',()=>void run('full'));
+  get('ExportSelected').addEventListener('click',()=>void run('selected'));
+  get('UseReference').addEventListener('change',updateMode);
+  updateMode();
+  get('Cancel').addEventListener('click',() => {
+    worker?.postMessage({type:'cancel'});
+    get('Cancel').disabled = true;
+    showStatus('กำลังยกเลิก…','Cancelling…');
+  });
+  get('Preview').addEventListener('click',() => {
+    try {
+      previewResult(output);
+    } catch (error) {
+      showStatus(`แสดงผลไม่สำเร็จ · ${error.message}`,`Preview failed · ${error.message}`,true);
+    }
+  });
+  get('Dxf').addEventListener('change',loadMasks);
+  get('Source').addEventListener('change',syncSource);
+  locale.addEventListener('change',()=>{renderLanguage();syncSource();});
+  function syncViewerSource(){
+    const selected=getSelectedFile();
+    if(selected&&selected!==layerSource)get('Source').value='';
+    if(selected||!output)layerSource=selected;
+    syncSource();
+  }
+  document.querySelector('#classifyTab').addEventListener('click',syncViewerSource);
+  const summary=document.querySelector('#classifyTools');
+  new MutationObserver(()=>{if(!summary.hidden)syncViewerSource();}).observe(summary,{attributes:true,attributeFilter:['hidden']});
+  trigger.addEventListener('click',() => {
+    openTab();
+    syncViewerSource();
+    renderLanguage();
+    if(getSelectedFile()&&!usesReference())void run();
+  });
+  return ()=>{if(!summary.hidden)syncViewerSource();};
+}

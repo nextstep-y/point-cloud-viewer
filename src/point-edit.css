@@ -1,0 +1,16 @@
+.point-edit-actions, .point-edit-elevations {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  margin-top: 6px;
+}
+#pointEditor button {
+  width: 100%;
+  margin-top: 4px;
+}
+#pointEditor .hint {
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+#pointEditStatus:empty { display: none; }
+canvas.point-edit-drawing { cursor: crosshair; }

@@ -1,0 +1,36 @@
+.point-class-filter {
+  margin: 10px 0;
+  padding: 8px;
+  border: 1px solid var(--line);
+  color: #c6d7d2;
+  font-size: 11px;
+}
+.point-class-filter summary { cursor: pointer; font-weight: 600; }
+.point-class-actions { display: flex; gap: 6px; margin: 8px 0 4px; }
+.point-class-filter button {
+  color: inherit;
+  background: #14231f;
+  border: 1px solid #2b403a;
+  padding: 3px 6px;
+  font: inherit;
+  cursor: pointer;
+}
+.point-class-filter button:hover { border-color: var(--mint); }
+#pointClassRows > div {
+  display: grid;
+  grid-template-columns: minmax(0,1fr) auto auto;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 0;
+  border-bottom: 1px solid var(--line);
+}
+#pointClassRows label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+#pointClassRows input { margin: 0; flex: 0 0 auto; accent-color: var(--mint); }
+#pointClassRows i { width: 7px; height: 7px; flex: 0 0 auto; }
+#pointClassCount { display: block; margin-top: 7px; color: #a1b5af; }

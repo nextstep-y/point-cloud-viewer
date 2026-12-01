@@ -1,0 +1,66 @@
+.workspace-tools { display: block; }
+.workspace-tabs {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  display: grid;
+  grid-template-columns: repeat(4,minmax(0,1fr));
+  background: #101d1a;
+}
+.workspace-tabs button {
+  min-width: 0;
+  min-height: 38px;
+  padding: 3px;
+  color: #aabbb6;
+  background: transparent;
+  border: 0;
+  border-bottom: 2px solid #253734;
+  font: 600 11px 'IBM Plex Sans Thai',sans-serif;
+  cursor: pointer;
+}
+.workspace-tabs button[aria-selected="true"] { color: var(--mint); border-color: var(--mint); background: #152722; }
+.workspace-tools [role="tabpanel"][hidden], .workspace-tools [hidden] { display: none; }
+.workspace-measure-buttons { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; padding: 12px; }
+.workspace-measure-buttons button {
+  padding: 7px;
+  min-height: 33px;
+  border: 1px solid #35504a;
+  background: #101d1a;
+  color: #c6d7d2;
+  cursor: pointer;
+}
+.workspace-measure-buttons button.active { color: var(--mint); border-color: var(--mint); }
+.workspace-tools #measurementTools > :is(.measure-panel,.volume-panel,.profile-panel) {
+  position: static;
+  width: auto;
+  max-height: none;
+  overflow: visible;
+  margin: 0 12px 12px;
+  box-shadow: none;
+}
+.workspace-tools #pointClassFilter { margin: 10px 12px; }
+@media (min-width: 981px) {
+  main:has(.workspace-tools) { grid-template-columns: minmax(225px,20%) minmax(0,1fr) minmax(320px,24%); }
+}
+@media (max-width: 980px) {
+  main:has(.workspace-tools) { display: grid; grid-template-columns: minmax(0,1fr) minmax(290px,36%); }
+  #layerSidebar { display: none; }
+  .workspace-tools { display: block; }
+}
+@media (max-width: 650px) {
+  main:has(.workspace-tools) { grid-template-columns: minmax(0,1fr); grid-template-rows: minmax(160px,48%) minmax(0,1fr); }
+  .workspace-tools { border-left: 0; border-top: 1px solid var(--line); }
+}
+.workspace-tools .classification-docked {
+  width: auto;
+  max-height: none;
+  border: 0;
+  box-shadow: none;
+}
+.workspace-tools .classification-docked form { max-height: none; }
+.workspace-tools .classification-head { padding: 10px 12px 5px; }
+.workspace-tools .classification-head h2 { font-size: 14px; }
+.workspace-tools .classification-body { overflow: visible; padding: 9px 12px; }
+.workspace-tools .classification-actions { height: auto; padding: 8px 12px; white-space: normal; }
+.workspace-tools .classification-actions button { min-height: 30px; }
+.workspace-tools .classification-counts { grid-template-columns: 1fr; }

@@ -48,7 +48,7 @@ npm run dev
 
 ## เว็บไซต์สาธารณะ
 
-เปิด Viewer ได้ที่ <https://nextstep-y.github.io/survey-cloud-viewer/>
+เปิด Viewer ได้ที่ <https://nextstep-y.github.io/point-cloud-viewer/>
 
 ## Production build
 
