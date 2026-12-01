@@ -65,7 +65,18 @@ export function setupClassification({readMasks, showPreview, palette,getSelected
         <button id="classifySave" class="secondary" type="button" hidden data-en="Save full LAS">บันทึก LAS ทั้งไฟล์</button>
         <button id="classifyExportSelected" class="secondary" type="button" hidden data-en="Export visible classes">Export คลาสที่เปิดอยู่</button>
         <a id="classifyDownloadSelected" class="secondary" hidden download data-en="Download selected LAS">ดาวน์โหลด LAS คลาสที่เลือก</a>
+        <button id="classifyExportSurface" class="secondary" type="button" data-en="Export Ground LandXML">Export Ground LandXML</button>
+        <a id="classifyDownloadSurface" class="secondary" hidden download data-en="Download Ground LandXML">ดาวน์โหลด Ground LandXML</a>
         <a id="classifyDownload" class="secondary" hidden download data-en="Download full LAS">ดาวน์โหลด LAS ทั้งไฟล์</a>
+        <details class="classification-surface">
+          <summary data-en="LandXML surface settings">ตั้งค่า Ground Surface · LandXML</summary>
+          <fieldset id="classifySurfaceInputs">
+            <div class="classification-settings">
+              <label><span data-en="Ground grid spacing (m)">ระยะกริด Ground (ม.)</span><input id="classifySurfaceCell" type="number" min=".1" max="20" step="any" value="1"></label>
+              <label><span data-en="Maximum triangle edge (m)">ขอบสามเหลี่ยมสูงสุด (ม.)</span><input id="classifySurfaceEdge" type="number" min=".15" max="100" step="any" value="3"></label>
+            </div>
+          </fieldset>
+        </details>
         <div class="classification-status">
           <p id="classifyStatus" role="status" aria-live="polite"></p>
           <progress id="classifyProgress" max="1" hidden></progress>
@@ -144,6 +155,8 @@ export function setupClassification({readMasks, showPreview, palette,getSelected
     get('Run').disabled = on || (usesReference()&&(reading||invalidDxf));
     get('Save').disabled = on;
     get('ExportSelected').disabled=on;
+    get('SurfaceInputs').disabled=on;
+    get('ExportSurface').disabled=on;
     get('Cancel').hidden = !on;
     get('Cancel').disabled = false;
     get('Progress').hidden = !on;
@@ -213,12 +226,16 @@ export function setupClassification({readMasks, showPreview, palette,getSelected
       const progress = get('Progress');
       if (data.total) progress.value = data.done / data.total;
       else progress.removeAttribute('value');
-      if (data.phase === 'headers') showStatus('กำลังอ่านหัวไฟล์ LAS…','Reading LAS headers…');
+      if(data.phase==='triangulate')showStatus('กำลังสร้างสามเหลี่ยม TIN…','Building TIN triangles…');
+      else if (data.phase === 'headers') showStatus('กำลังอ่านหัวไฟล์ LAS…','Reading LAS headers…');
       else if (data.phase === 'estimate') showStatus(
         `กำลังอ่านระดับจุด · ${num(data.done)} / ${num(data.total)}`,
         `Reading point elevations · ${num(data.done)} / ${num(data.total)}`);
       else if(data.phase === 'terrain') showStatus('กำลังประเมินพื้นดินและวัตถุ…','Estimating terrain and objects…');
       else if (data.phase === 'ground') showStatus(
+        `กำลังอ่าน Ground · ${num(data.done)} / ${num(data.total)} จุด`,
+        `Reading Ground · ${num(data.done)} / ${num(data.total)} points`);
+      else if(exportKind==='landxml')showStatus(
         `กำลังอ่าน Ground · ${num(data.done)} / ${num(data.total)} จุด`,
         `Reading Ground · ${num(data.done)} / ${num(data.total)} points`);
       else if(exportKind==='selected')showStatus(
@@ -230,6 +247,16 @@ export function setupClassification({readMasks, showPreview, palette,getSelected
     }
     worker = null;
     busy(false);
+    if(data.type==='done'&&exportKind==='landxml'){
+      const link=get('DownloadSurface');
+      link.href=URL.createObjectURL(data.file);
+      link.download=job.source.name.replace(/\.las$/i,'')+'-ground-surface.xml';
+      link.hidden=false;
+      const {points,faces}=data.result;
+      showStatus(`LandXML พร้อมดาวน์โหลด · ${num(points)} จุด · ${num(faces)} สามเหลี่ยม`,
+        `LandXML ready · ${num(points)} points · ${num(faces)} triangles`);
+      return;
+    }
     if(data.type==='done'&&exportKind==='selected'){
       const name=data.savedName||selectedName(job.source);
       const count=num(data.result.exportedCount);
@@ -247,7 +274,8 @@ export function setupClassification({readMasks, showPreview, palette,getSelected
     }
     if (data.type === 'done') {
       const previousPreview=exportKind==='full'?output?.previewLayer:null;
-      clearSelectedDownload();
+      clearDownload('DownloadSelected');
+      clearDownload('DownloadSurface');
       disposeOutput();
       const name = data.savedName || resultName(job.source);
       output = {...data,...job,name,previewLayer:previousPreview, url:data.file ? URL.createObjectURL(data.file) : null};
@@ -269,6 +297,8 @@ export function setupClassification({readMasks, showPreview, palette,getSelected
       if(!previousPreview&&!document.querySelector('#classifyTools').hidden)previewResult(output);
     } else if (data.type === 'cancelled') {
       showStatus('ยกเลิกการจำแนกแล้ว','Classification cancelled.');
+    } else if(exportKind==='landxml'){
+      showStatus(`สร้าง LandXML ไม่สำเร็จ · ${data.message}`,`LandXML export failed · ${data.message}`,true);
     } else if(exportKind==='selected'){
       showStatus(`Export LAS ไม่สำเร็จ · ${data.message}`,`LAS export failed · ${data.message}`,true);
     } else {
@@ -313,8 +343,8 @@ export function setupClassification({readMasks, showPreview, palette,getSelected
     busy(Boolean(worker));
   }
 
-  function clearSelectedDownload() {
-    const link=get('DownloadSelected');
+  function clearDownload(id) {
+    const link=get(id);
     const oldUrl=link.getAttribute('href');
     if(oldUrl)setTimeout(()=>URL.revokeObjectURL(oldUrl),60_000);
     link.removeAttribute('href');
@@ -324,22 +354,36 @@ export function setupClassification({readMasks, showPreview, palette,getSelected
   function syncExportAction() {
     // Keep the action available when the tab has a prior result so it can
     // explain how to restore the correct selection.
-    get('ExportSelected').hidden=!(getSelectedExport()||output);
+    const source=getSelectedExport();
+    get('ExportSelected').hidden=!(source||output);
   }
 
   async function run(kind) {
     const saving=Boolean(kind);
     if(worker||choosingDestination||(!saving&&usesReference()&&(reading||invalidDxf)))return;
-    const selectedExport=kind==='selected'?getSelectedExport():null;
-    const base=kind==='selected'?selectedExport:output;
-    if(kind==='selected'){
-      clearSelectedDownload();
+    const isSurface=kind==='landxml';
+    const selectedExport=kind==='selected'||isSurface?getSelectedExport():null;
+    const base=kind==='selected'||isSurface?selectedExport:output;
+    let surface;
+    if(isSurface){
+      surface={cellSize:get('SurfaceCell').valueAsNumber,maxEdge:get('SurfaceEdge').valueAsNumber};
+      if(!Number.isFinite(surface.cellSize)||!Number.isFinite(surface.maxEdge)||
+          !get('SurfaceCell').checkValidity()||!get('SurfaceEdge').checkValidity()){
+        showStatus('ตรวจค่าระยะกริดและขอบสามเหลี่ยมในตั้งค่า LandXML',
+          'Check grid spacing and maximum triangle edge in LandXML settings.',true);
+        return;
+      }
+      clearDownload('DownloadSurface');
+      showStatus('กำลังเตรียม Ground Surface…','Preparing Ground Surface…');
+    }
+    if(kind==='selected'||isSurface){
+      if(!isSurface)clearDownload('DownloadSelected');
       if(!selectedExport){
         showStatus('เลือกชั้น Point Cloud LAS หรือผล Classify ในรายการชั้นข้อมูลก่อน',
           'Select a LAS layer or classification preview from the layer list first.',true);
         return;
       }
-      if(!selectedExport.exportCodes.length){
+      if(!isSurface&&!selectedExport.exportCodes.length){
         showStatus('เปิดอย่างน้อยหนึ่งคลาสในตัวกรองก่อน Export','Show at least one class before exporting.',true);
         return;
       }
@@ -352,12 +396,12 @@ export function setupClassification({readMasks, showPreview, palette,getSelected
       return;
     }
     if(!saving&&usesReference()&&!get('Form').reportValidity())return;
-    const direct=canSaveDirect&&(kind==='full'||get('Direct').checked);
+    const direct=!isSurface&&canSaveDirect&&(kind==='full'||get('Direct').checked);
     if(kind==='selected')showStatus('กำลังเตรียม LAS สำหรับคลาสที่เปิดอยู่…','Preparing LAS for visible classes…');
     let destination;
     if(direct){
       choosingDestination=true;
-      get('Run').disabled=get('Save').disabled=get('ExportSelected').disabled=true;
+      get('Run').disabled=get('Save').disabled=get('ExportSelected').disabled=get('ExportSurface').disabled=true;
       try {
         destination=await chooseDestination(source,reference,kind==='selected');
       } catch(error) {
@@ -404,7 +448,7 @@ export function setupClassification({readMasks, showPreview, palette,getSelected
     busy(true);
     if(!selectedExport)showStatus('กำลังเริ่มจำแนก…','Starting classification…');
     try {
-      worker.postMessage({type:'run',destination,previewOnly,editOnly:job.editOnly,input:job});
+      worker.postMessage({type:'run',destination,previewOnly,surface,editOnly:job.editOnly,input:job});
     } catch(error) {
       activeWorker.terminate();
       onMessage({data:{type:'error',message:error.message}});
@@ -413,6 +457,7 @@ export function setupClassification({readMasks, showPreview, palette,getSelected
   get('Form').addEventListener('submit',event=>{event.preventDefault();void run();});
   get('Save').addEventListener('click',()=>void run('full'));
   get('ExportSelected').addEventListener('click',()=>void run('selected'));
+  get('ExportSurface').addEventListener('click',()=>void run('landxml'));
   get('UseReference').addEventListener('change',updateMode);
   updateMode();
   get('Cancel').addEventListener('click',() => {

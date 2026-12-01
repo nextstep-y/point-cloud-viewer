@@ -395,8 +395,27 @@ export async function exportEditedLas({source,pointEdits=[],exportCodes}, {write
   return {exportedCount:kept.count,total:target.count};
 }
 
+function isMetricProjected(las) {
+  return (!las.model || las.model===1 || las.model===32767) &&
+    [las.units,las.verticalUnits].every(unit=>!unit||unit===9001||unit===32767);
+}
+
+export async function scanLasGround(source,visit,{progress=()=>{},signal}={}) {
+  progress({phase:'headers'});
+  const las=await readLas(source);
+  if(!isMetricProjected(las))throw new Error('LandXML requires a projected LAS with metre units.');
+  for await (const {view,first} of batches(las,signal)) {
+    for(let i=0;i<view.byteLength;i+=las.stride){
+      if(pointClass(view,i,las)!==2||withheld(view,i,las))continue;
+      visit(xyz(view,i,0,las),xyz(view,i,1,las),xyz(view,i,2,las));
+    }
+    progress({phase:'target',done:Math.min(las.count,first+BATCH),total:las.count});
+  }
+  return {epsg:las.epsg};
+}
+
 export async function classifyLas({source, reference, groundOnly, masks = {}, settings = {}, previewLimit = 120_000, exportCodes, pointEdits = []},
-  {write, patchHeader, progress = () => {}, signal}) {
+  {write, patchHeader, progress = () => {}, signal, visitGround}) {
   const {cell = .25, tolerance = .12, radius = 3} = settings;
   if (![.25, .5, 1].includes(cell) || !Number.isFinite(tolerance) || tolerance < .01 || tolerance > .5 ||
       !Number.isFinite(radius) || radius < Math.max(1, cell) || radius > 5) {
@@ -415,8 +434,7 @@ export async function classifyLas({source, reference, groundOnly, masks = {}, se
   if (target.epsg && ground?.epsg && target.epsg !== ground.epsg) {
     throw new Error(`LAS coordinate systems differ (EPSG:${target.epsg} and EPSG:${ground.epsg}).`);
   }
-  if ([target, ground].filter(Boolean).some(h => (h.model && h.model !== 1 && h.model !== 32767) ||
-      [h.units,h.verticalUnits].some(unit => unit && unit !== 9001 && unit !== 32767))) {
+  if (![target,ground].filter(Boolean).every(isMetricProjected)) {
     throw new Error('Classification requires LAS files in a projected coordinate system measured in metres.');
   }
   const extent = (masks.extent || []).map(preparedPolygon);
@@ -460,11 +478,12 @@ export async function classifyLas({source, reference, groundOnly, masks = {}, se
   }
   if(automatic)progress({phase:'terrain'});
   const referenceStats=grid.finish();
-  const out=automatic ? await automaticHeader(target,referenceStats.hasPiles) : {header:await writtenHeader(target,road.length>0)};
+  const out=visitGround ? {} :
+    automatic ? await automaticHeader(target,referenceStats.hasPiles) : {header:await writtenHeader(target,road.length>0)};
   if(subset?.has(POSSIBLE_STOCKPILE)&&out.tag===undefined){
     throw new Error('This LAS format cannot store a possible-stockpile tag.');
   }
-  await write(out.header);
+  if(!visitGround)await write(out.header);
   const exported=createSubsetStats();
   const counts=new Uint32Array(POSSIBLE_STOCKPILE+1);
   const sampleSize = Math.min(target.count, Math.max(1, Math.min(500_000,previewLimit)));
@@ -513,6 +532,10 @@ export async function classifyLas({source, reference, groundOnly, masks = {}, se
           }
         }
       }
+      if(visitGround){
+        if(code===2&&!withheld(view,i,target))visitGround(x,y,z);
+        continue;
+      }
       if(out.tag!==undefined&&editable)expanded[o+out.tag]=Number(code===POSSIBLE_STOCKPILE);
       const lasCode=code===POSSIBLE_STOCKPILE?1:code;
       if(lasCode!==sourceCode){
@@ -544,13 +567,14 @@ export async function classifyLas({source, reference, groundOnly, masks = {}, se
         classes[sample] = code;
       }
     }
-    if(!compact||selectedBytes)await write(compact?expanded.subarray(0,selectedBytes):expanded);
+    if(!visitGround&&(!compact||selectedBytes))await write(compact?expanded.subarray(0,selectedBytes):expanded);
     progress({phase:'target', done: Math.min(target.count,first+BATCH), total: target.count});
   }
   if(compact){
     if(!exported.count)throw new Error(subset?'No points match the selected classes.':'No points remain to export.');
     await patchHeader(await subsetHeader(out.header,exported.count,exported.returns,exported.min,exported.max));
   }
+  if(visitGround)return {epsg:target.epsg};
   if (!inScope || !covered) throw new Error('No target points have Ground support within the selected extent.');
   if (!compact&&target.file.size>target.end)await write(target.file.slice(target.end));
   signal?.throwIfAborted();

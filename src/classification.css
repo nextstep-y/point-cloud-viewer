@@ -112,3 +112,13 @@
   overflow-wrap: anywhere;
 }
 .classification-actions .classification-status:has(p:empty) { display: none; }
+
+.classification-surface {
+  flex-basis: 100%;
+  min-width: 0;
+  border-top: 1px solid var(--line);
+  padding-top: 6px;
+  white-space: normal;
+}
+.classification-surface summary { cursor: pointer; padding: 4px 0; }
+.classification-surface .classification-settings { margin-block: 6px; }

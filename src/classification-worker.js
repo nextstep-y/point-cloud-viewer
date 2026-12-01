@@ -1,4 +1,5 @@
 import { classifyLas, exportEditedLas } from './classification.js';
+import { groundLandXml } from './landxml-ground.js';
 
 let controller = null;
 let closeRequested = false;
@@ -33,6 +34,13 @@ self.onmessage = async ({data}) => {
   let bufferedBytes=0;
 
   try {
+    if (data.surface) {
+      const {file,result}=await groundLandXml(data.input,data.surface,{
+        progress:progress=>self.postMessage({type:'progress',...progress}),signal,
+      });
+      self.postMessage({type:'done',file,result});
+      return;
+    }
     if (data.previewOnly) {
       // Large automatic jobs can classify before the user chooses where to save.
     } else if (data.destination) {
