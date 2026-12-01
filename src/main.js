@@ -701,7 +701,7 @@ function addLayer(name,result){
   if(state.layers.length===0 && focusBox.isEmpty()===false){ const c=focusBox.getCenter(new THREE.Vector3()); state.origin.set(c.x,c.y,focusBox.min.z); syncOriginFields(); }
   const sets=result.object.geometry?.userData?.colorSets; const initialMode=result.colorMode||(sets?.rgb?'rgb':'elevation');
   const surfacePalette=['#f0ad57','#58e5c4','#8fa9ff','#f07b8e'],surfaceColor=surfacePalette[state.layers.filter(l=>l.isSurface).length%surfacePalette.length];
-  const layer={id:state.nextId++,name,type:result.type,object:result.object,anchor:result.anchor,ortho:result.ortho,sourceFile:result.sourceFile,count:result.count,totalCount:result.totalCount||result.count,skip:result.skip||1,elevation:0,colorMode:initialMode,isSurface:!!result.isSurface,surfaceName:result.surfaceName||'',surfaceDisplayMode:'solid',surfaceColor,sourceBox:rawBox.clone(),focusBox,focusTrimmed:!!result.focusTrimmed};
+  const layer={id:state.nextId++,name,type:result.type,object:result.object,anchor:result.anchor,ortho:result.ortho,sourceFile:result.sourceFile,classificationJob:result.classificationJob,count:result.count,totalCount:result.totalCount||result.count,skip:result.skip||1,elevation:0,colorMode:initialMode,isSurface:!!result.isSurface,surfaceName:result.surfaceName||'',surfaceDisplayMode:'solid',surfaceColor,sourceBox:rawBox.clone(),focusBox,focusTrimmed:!!result.focusTrimmed};
   if(layer.isSurface)allMaterials(layer.object,m=>m.color.set(surfaceColor));
   scene.add(layer.object); state.layers.push(layer); updateLayerTransform(layer); refreshOrthoLayers(); renderLayers(); selectLayer(layer.id); $('#welcome').hidden=true;
   if(state.layers.length===1)fitLayer(layer);else analyzeCoordinateAlignment(layer,previousBox);
@@ -716,8 +716,21 @@ function updateLayerTransform(layer){
 const originZero = new THREE.Vector3();
 function renderLayers(){
   const root=$('#layers'); if(!state.layers.length){ root.innerHTML='<div class="empty-layer"><span>◇</span><p>ยังไม่มีชั้นข้อมูล</p><small>นำเข้า Point Cloud, Mesh, LandXML หรือ DXF เพื่อเริ่มต้น</small></div>';refreshEarthworkSurfaceOptions(); return; }
-  root.innerHTML=state.layers.map(l=>`<div class="layer ${l.id===state.selectedId?'selected':''}" data-id="${l.id}"><span class="layer-icon ${l.type}">${l.type==='point'?'⁙':l.type==='mesh'?'◆':l.ortho?'▧':'⌁'}</span><span class="layer-copy"><b>${escapeHtml(l.name)}</b><small>${l.type==='point'?'POINT CLOUD':l.isSurface?'LANDXML TIN SURFACE':l.type==='mesh'?'MESH MODEL':l.ortho?'ORTHOPHOTO · GEOTIFF':'DXF DRAWING'}${l.type==='dxf'?` · Z ${fmt(l.elevation)}`:''}</small></span><span class="layer-actions"><button data-focus="${l.id}" title="ซูมไปชั้นนี้">⌖</button><button data-delete="${l.id}" title="ลบชั้นข้อมูล">×</button></span></div>`).join('');
-  root.querySelectorAll('.layer').forEach(el=>el.addEventListener('click',()=>selectLayer(+el.dataset.id)));
+  const english=$('#uiLanguage').value==='en';
+  const visibilityLabel=l=>l.object.visible?(english?'Hide layer':'ซ่อนชั้นข้อมูล'):(english?'Show layer':'แสดงชั้นข้อมูล');
+  root.innerHTML=state.layers.map(l=>`<div class="layer ${l.id===state.selectedId?'selected':''}" data-id="${l.id}" data-visible="${l.object.visible}"><span class="layer-icon ${l.type}">${l.type==='point'?'⁙':l.type==='mesh'?'◆':l.ortho?'▧':'⌁'}</span><span class="layer-copy"><b>${escapeHtml(l.name)}</b><small>${l.type==='point'?'POINT CLOUD':l.isSurface?'LANDXML TIN SURFACE':l.type==='mesh'?'MESH MODEL':l.ortho?'ORTHOPHOTO · GEOTIFF':'DXF DRAWING'}${l.type==='dxf'?` · Z ${fmt(l.elevation)}`:''}</small></span><span class="layer-actions"><button type="button" data-visibility="${l.id}" aria-pressed="${l.object.visible}" aria-label="${visibilityLabel(l)}" title="${visibilityLabel(l)}" ${l.ortho?.crsMismatch?'disabled':''}>${l.object.visible?'◉':'○'}</button><button data-focus="${l.id}" title="ซูมไปชั้นนี้">⌖</button><button data-delete="${l.id}" title="ลบชั้นข้อมูล">×</button></span></div>`).join('');
+  root.querySelectorAll('.layer').forEach(el=>el.addEventListener('click',()=>{
+    const layer=state.layers.find(l=>l.id===+el.dataset.id);
+    if(layer?.classificationJob&&!$('#classifyTools').hidden)showOnlyClassificationVersion(layer.classificationJob.source,layer);
+    selectLayer(layer?.id);
+  }));
+  root.querySelectorAll('[data-visibility]').forEach(button=>button.addEventListener('click',event=>{
+    event.stopPropagation();
+    const layer=state.layers.find(l=>l.id===+button.dataset.visibility);
+    if(!layer)return;
+    setLayerVisibility(layer,!layer.object.visible);
+    root.querySelector(`[data-visibility="${layer.id}"]`)?.focus();
+  }));
   root.querySelectorAll('[data-focus]').forEach(el=>el.addEventListener('click',e=>{e.stopPropagation();const l=state.layers.find(x=>x.id===+el.dataset.focus);if(l){selectLayer(l.id);fitLayer(l)}}));
   root.querySelectorAll('[data-delete]').forEach(el=>el.addEventListener('click',e=>{e.stopPropagation();removeLayerById(+el.dataset.delete)}));
   refreshEarthworkSurfaceOptions();
@@ -865,7 +878,10 @@ $('#pointClassFilter').addEventListener('click',event=>{
   }
   applyClassFilter(layer,filter);
 });
-$('#uiLanguage').addEventListener('change',()=>renderClassFilter(selected()));
+$('#uiLanguage').addEventListener('change',()=>{
+  renderClassFilter(selected());
+  renderLayers();
+});
 
 function setPointColorMode(layer,mode){
   const geometry=layer.object.geometry,sets=geometry?.userData?.colorSets;if(!sets)return;
@@ -879,7 +895,19 @@ function setElevation(v){ const l=selected(); if(!l||l.type!=='dxf')return; l.el
 $('#elevation').addEventListener('input',e=>setElevation(e.target.value)); $('#elevationRange').addEventListener('input',e=>setElevation(e.target.value));
 document.querySelectorAll('[data-nudge]').forEach(b=>b.addEventListener('click',()=>setElevation((selected()?.elevation||0)+Number(b.dataset.nudge)))); $('#resetElevation').addEventListener('click',()=>setElevation(0));
 $('#layerName').addEventListener('change',e=>{ const l=selected(); if(l){l.name=e.target.value.trim()||l.name;renderLayers();selectLayer(l.id);} });
-$('#visibleToggle').addEventListener('change',e=>{ const l=selected(); if(l){l.object.visible=e.target.checked;renderLayers();invalidate();} });
+function setLayerVisibility(layer,visible){
+  layer.object.visible=visible;
+  if(layer===selected()){
+    $('#visibleToggle').checked=visible;
+    if(!visible)pointEditor.cancelDraft();
+  }
+  renderLayers();
+  invalidate();
+}
+$('#visibleToggle').addEventListener('change',e=>{
+  const layer=selected();
+  if(layer)setLayerVisibility(layer,e.target.checked);
+});
 $('#opacity').addEventListener('input',e=>{const l=selected(); if(!l)return; const v=+e.target.value; allMaterials(l.object,m=>{m.transparent=Boolean(l.ortho)||v<1;m.opacity=v;m.needsUpdate=true}); $('#opacityValue').textContent=`${Math.round(v*100)}%`;invalidate();});
 $('#colorMode').addEventListener('change',e=>{const l=selected();if(l?.type==='point')setPointColorMode(l,e.target.value)});
 $('#meshDisplayMode').addEventListener('change',e=>{const l=selected();if(l?.isSurface)setSurfaceDisplay(l,e.target.value)});
@@ -1092,6 +1120,17 @@ async function readClassificationMasks(file) {
   return masks;
 }
 
+function showOnlyClassificationVersion(source,active){
+  for(const layer of state.layers){
+    const input=layer.classificationJob?.source||layer.sourceFile;
+    if(input && (input===source || (input.name===source.name &&
+        input.size===source.size && input.lastModified===source.lastModified))){
+      layer.object.visible=layer===active;
+    }
+  }
+  invalidate();
+}
+
 function showClassificationPreview(name, {positions, classes, anchor, inScope, skip, counts}, classificationJob) {
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position',new THREE.BufferAttribute(positions,3));
@@ -1104,11 +1143,9 @@ function showClassificationPreview(name, {positions, classes, anchor, inScope, s
   const object = new THREE.Points(geometry,pointMaterial);
   const base = new THREE.Vector3(...anchor);
   object.position.copy(base);
-  for(const layer of state.layers) if(layer.sourceFile===classificationJob.source)layer.object.visible=false;
-  addLayer(name+' · Preview',{object,type:'point',count:classes.length,totalCount:inScope,skip,anchor:base,colorMode:'classification'});
+  showOnlyClassificationVersion(classificationJob.source);
+  addLayer(name+' · Preview',{object,type:'point',count:classes.length,totalCount:inScope,skip,anchor:base,colorMode:'classification',classificationJob});
   const layer=selected();
-  layer.classificationJob=classificationJob;
-  pointEditor.render();
   fitLayer(layer);
   return layer;
 }
@@ -1169,6 +1206,7 @@ refreshClassifySource=setupClassification({
   },
   focusPreview:layer=>{
     if(!state.layers.includes(layer))return false;
+    showOnlyClassificationVersion(layer.classificationJob.source,layer);
     selectLayer(layer.id);
     fitLayer(layer);
     return true;

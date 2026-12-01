@@ -64,3 +64,7 @@
 .workspace-tools .classification-actions { height: auto; padding: 8px 12px; white-space: normal; }
 .workspace-tools .classification-actions button { min-height: 30px; }
 .workspace-tools .classification-counts { grid-template-columns: 1fr; }
+
+.layer[data-visible="false"] .layer-copy { opacity: .65; }
+.layer-actions button[data-visibility][aria-pressed="true"] { color: var(--mint); }
+.layer-actions button[data-visibility]:disabled { opacity: .4; cursor: default; }
