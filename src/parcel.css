@@ -1,0 +1,29 @@
+.parcel-source {padding:12px 15px;color:#b5c9c5;font-size:12px}
+.parcel-source p {margin:7px 0;line-height:1.65}
+.parcel-source select {display:block;width:100%;margin-top:5px;padding:7px;background:#091310;color:#dcebe7;border:1px solid #31534c;font:inherit}
+.parcel-source button {cursor:pointer;font:inherit;margin-top:8px}
+#parcelImport {color:var(--mint)}
+#parcelReveal {color:#ffc080}
+#parcelPanel { font-size:12px; color:#b5c9c5; padding:13px 15px; }
+#parcelPanel .parcel-head, .parcel-info div, .parcel-pages {display:flex;align-items:center;justify-content:space-between;gap:8px}
+.parcel-head strong,.parcel-count {color:var(--mint);letter-spacing:.05em}
+#parcelPanel p {line-height:1.5;margin:7px 0;color:#9db1ae;font-size:11px}
+#parcelPanel button,#parcelPanel input[type=search],#parcelPanel select {
+  background:#0a1412;border:1px solid #31534c;color:#dcebe7;padding:6px 8px;font:inherit;
+  width:100%;margin:3px 0;min-width:0;
+}
+#parcelPanel button {cursor:pointer}
+#parcelPanel button:hover:not(:disabled),#parcelPanel .chosen{background:#21453e;color:#fff;border-color:#58e5c4}
+#parcelPanel button:disabled{opacity:.55;cursor:default}
+#parcelPanel .parcel-head button{width:auto}
+.parcel-list{max-height:clamp(130px,32vh,340px);overflow:auto;border-block:1px solid #29433d}
+.parcel-info:not(:empty)+.parcel-list{max-height:145px}
+#parcelPanel .parcel-list button{display:block;border:0;margin:0;text-align:left;color:var(--mint);overflow-wrap:anywhere}
+#parcelPanel .parcel-list .check,#parcelPanel .parcel-info p{color:#ffc080}
+.parcel-info:not(:empty){background:#081411;padding:8px;margin:6px 0}
+.parcel-info div{margin:4px 0;align-items:flex-start}
+.parcel-info b{text-align:right;max-width:60%;overflow-wrap:anywhere;font-weight:500;color:#edf7f4}
+#parcelPanel label{display:block;margin:7px 0;color:#d5c2ff}
+#parcelPanel input[type=checkbox]{accent-color:#9577eb}
+#parcelPanel .parcel-save{background:#143d34;color:var(--mint)}
+.layer-icon.gis{color:#79dec7}

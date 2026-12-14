@@ -4,7 +4,7 @@
   top: 0;
   z-index: 3;
   display: grid;
-  grid-template-columns: repeat(4,minmax(0,1fr));
+  grid-template-columns: .95fr 1.25fr 1fr 1fr 1.14fr;
   background: #101d1a;
 }
 .workspace-tabs button {
@@ -19,6 +19,7 @@
   cursor: pointer;
 }
 .workspace-tabs button[aria-selected="true"] { color: var(--mint); border-color: var(--mint); background: #152722; }
+:lang(en) .workspace-tabs { grid-template-columns: .9fr 1.35fr 1fr 1fr 1fr; }
 .workspace-tools [role="tabpanel"][hidden], .workspace-tools [hidden] { display: none; }
 .workspace-measure-buttons { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; padding: 12px; }
 .workspace-measure-buttons button {
