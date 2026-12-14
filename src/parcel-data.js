@@ -1,12 +1,17 @@
+import {validateLand} from './land-data.js';
 // Read only cadastral records; the stationing alone can contain 200k+ entities.
 const boundaries = new Set(['-CLSD LOTS','ADDED LOT-CLSD','0-PNR LOT','LOTS','BCDA LOT']);
 export async function readParcels(file, progress = () => {}) {
-  const labels = [], lines = [];
+  const labels = [], lines = [], items=[];
   let section, type, layer, handle, record, app, paper, projection, units, header;
   let carry = '', code = null, eof = false;
   function finish() {
     if (!record || paper) return;
     if (type === 'LWPOLYLINE') lines.push(record);
+    else if(type==='TEXT'&&record.layer==='ITEM'&&/^\d{5}(?:-[A-Z0-9]+)?$/.test(record.text)){
+      const aligned=record.horizontal||record.vertical;
+      items.push({id:record.text,handle:record.handle,xy:aligned?[record.ax,record.ay]:record.points[0]});
+    }
     else if (record.lot.length || record.survey.length) labels.push(record);
   }
   function pair(c,v) {
@@ -33,6 +38,12 @@ export async function readParcels(file, progress = () => {}) {
         record={handle,layer,points:[],survey:[],lot:[],boundary:[],bulges:[],flags:0};
     }
     if(!record) return;
+    if(type==='TEXT'&&layer==='ITEM'){
+      if(c===11)record.ax=Number(v);
+      if(c===21)record.ay=Number(v);
+      if(c===72)record.horizontal=Number(v);
+      if(c===73)record.vertical=Number(v);
+    }
     if(c===1) record.text=v;
     if(c===70) record.flags=Number(v);
     if(c===38) record.z=Number(v);
@@ -60,7 +71,7 @@ export async function readParcels(file, progress = () => {}) {
   }
   if(code!==null) pair(code,carry.trim());
   if(!eof) throw Error('Incomplete DXF: missing EOF');
-  return {labels,lines,projection,units};
+  return {labels,lines,projection,units,items};
 }
 
 const same=(a,b)=>a[0]===b[0] && a[1]===b[1];
@@ -115,7 +126,7 @@ function ringKey(ring){
   return ring.slice(start).concat(ring.slice(0,start)).join(';');
 }
 
-export function makeDataset({labels,lines,projection,units}){
+export function makeDataset({labels,lines,projection,units,items=[]}){
   if(projection!=='PRS92/03.Philippines-3'||units!==6||!labels.length)
     throw Error('Expected a PRS92 Zone 3 metre DXF with LOT-DATA / SURVEY boundaries');
   const records=labels.map(r=>({
@@ -126,7 +137,43 @@ export function makeDataset({labels,lines,projection,units}){
     if(r.bulges.length)throw Error('Unsupported curved cadastral outline: '+r.handle);
     return {handle:r.handle,layer:r.layer,closed:!!(r.flags&1)||same(r.points[0],r.points.at(-1)),points:r.points};
   });
-  return {format:'PNR-GIS-1',projection,units,records,outlines};
+  return {format:'PNR-GIS-1',projection,units,records,outlines,items};
+}
+
+export function matchPlots(items,outlines){
+  if(!Array.isArray(items))throw Error('Invalid ITEM layer');
+  const shapes=[];
+  for(const line of outlines){
+    const pts=line.points,a=pts[0],b=pts.at(-1);
+    // CAD round-off can leave nanometre gaps; never bridge a real open line.
+    const joined=Math.hypot(a[0]-b[0],a[1]-b[1])<1e-6;
+    if(!line.closed&&!joined)continue;
+    const points=joined?pts.slice(0,-1):pts;
+    if(points.length<3||points.length>5000)continue;
+    if(new Set(points.map(p=>p.join(','))).size<3)continue;
+    const shape=analyze(points);
+    shapes.push({...shape,handle:line.handle,count:0});
+  }
+  const plots=items.map(item=>{
+    if(!xy(item?.xy)||typeof item.id!=='string'||!/^\d{5}(?:-[A-Z0-9]+)?$/.test(item.id)||
+      typeof item.handle!=='string')throw Error('Invalid ITEM label');
+    const [x,y]=item.xy;
+    const hits=shapes.filter(({box:[w,s,e,n],ring})=>{
+      if(x<w||x>e||y<s||y>n)return false;
+      return contains(ring,x,y)||ring.some((a,i)=>{
+        const b=ring[(i+1)%ring.length];
+        return Math.abs(cross(a,b,item.xy))<1e-7&&(x-a[0])*(x-b[0])+(y-a[1])*(y-b[1])<=0;
+      });
+    });
+    for(const shape of hits)shape.count++;
+    return {...item,hits};
+  });
+  return plots.map(({hits,...p})=>{
+    const shape=hits[0];
+    const ok=hits.length===1&&shape.count===1&&!shape.invalid&&contains(shape.ring,...p.xy)&&
+      !shape.ring.some((a,i)=>Math.abs(cross(a,shape.ring[(i+1)%shape.ring.length],p.xy))<1e-7);
+    return {...p,shape:ok?shape:null};
+  });
 }
 
 export function prepareDataset(data){
@@ -143,6 +190,7 @@ export function prepareDataset(data){
         l.points.length<2||!l.points.every(xy)))throw Error('Invalid ROW geometry');
     }
   }
+  if(data.land!=null)validateLand(data.land,data.rail);
   const parcels=data.records.map(r=>{
     if(!xy(r.labelPoint)||!Number.isFinite(r.sourceArea)||![r.handle,r.layer,r.label,r.lot,r.location,r.surveyLot].every(x=>typeof x==='string'))throw Error('Incomplete lot data: '+r.handle);
     const g=analyze(r.points), key=ringKey(g.ring),issues=[];
@@ -160,5 +208,5 @@ export function prepareDataset(data){
   });
   for(const group of groups.values())if(group.length>1)for(const r of group)r.issues.push('duplicate');
   for(const r of data.outlines)if(!Array.isArray(r.points)||!r.points.every(xy)||r.points.length<2)throw Error('Invalid CAD outline');
-  return {parcels,outlines:data.outlines};
+  return {parcels,outlines:data.outlines,plots:data.items?.length?matchPlots(data.items,data.outlines):[]};
 }

@@ -37,3 +37,27 @@
 #parcelPanel .rail-controls button{width:auto;white-space:nowrap;flex:none}
 #parcelPanel .rail-controls input[type=search]{flex:1 1 0}
 .rail-controls output{display:block;white-space:pre-wrap;font-variant-numeric:tabular-nums;line-height:1.6;color:#f6d989}
+.land-tabs:not([hidden]){display:flex;gap:4px;margin-top:8px}
+.plot-info{white-space:pre-line;padding:8px;background:#081411;line-height:1.7;color:#ffeb94}
+#parcelPanel .land-tabs button[aria-pressed=true]{background:#143d34;color:var(--mint);border-color:#499987}
+.land-list{max-height:235px;overflow:auto}
+#parcelPanel .land-list button{display:flex;align-items:center;justify-content:space-between;gap:4px;text-align:left}
+.land-list small{color:#a0bbb5;text-align:right}
+.land-details:not(:empty){background:#081411;padding:10px;margin:6px 0;line-height:1.65}
+.land-details strong{color:var(--mint);font-size:14px}
+.transfer-card{background:#172d2b;padding:8px;margin:6px 0;line-height:1.6}
+.transfer-card small,.plot-records>small{display:block;color:#cbdedb;font-size:11px;line-height:1.5}
+.land-details small{display:block;color:#abc2bd;font-size:11px}
+.land-details div{display:flex;justify-content:space-between}
+#parcelPanel .land-details p{color:#ffc080;margin-bottom:0}
+.land-drawing{background:#102421;color:#edf7f4;border:1px solid #47776f;padding:0;margin:auto;width:96vw;height:92dvh}
+.land-drawing[open]{display:flex;flex-direction:column}
+.land-drawing::backdrop{background:#04110ecc}
+.land-drawing header,.land-drawing footer{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:10px 14px;font-size:13px}
+.land-drawing footer{color:#d2eae4;letter-spacing:normal}
+.land-drawing strong{margin-right:auto}
+.land-drawing button{background:#163c35;color:#ccf6e9;padding:6px 10px;font:inherit;border:1px solid #408679;cursor:pointer}
+.land-scroll{overflow:auto;flex:1;min-height:0}
+.land-paper{position:relative;margin:auto}
+.land-paper img{display:block;width:100%;max-width:none}
+.land-paper span{position:absolute;outline:3px solid #ee5800;outline-offset:2px;background:#ffbe0055;pointer-events:none}

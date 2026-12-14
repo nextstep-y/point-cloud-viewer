@@ -1,6 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {readParcels,prepareDataset,makeDataset,contains,analyze} from '../src/parcel-data.js';
+import {readParcels,prepareDataset,makeDataset,contains,analyze,matchPlots} from '../src/parcel-data.js';
+
+test('ITEM needs an unambiguous interior point in one closed shape',()=>{
+  const line={handle:'A',closed:true,points:[[0,0],[10,0],[10,10],[0,10]]};
+  const item={id:'60001',handle:'B',xy:[5,5]};
+  assert.equal(matchPlots([item],[line])[0].shape.area,100);
+  assert.equal(matchPlots([item,item],[line])[0].shape,null);
+  assert.equal(matchPlots([item],[line,line])[0].shape,null);
+  assert.equal(matchPlots([item],[{...line,closed:false}])[0].shape,null);
+  assert.equal(matchPlots([{...item,xy:[0,5]}],[line])[0].shape,null);
+});
 
 const lot = (id,label)=>[0,'TEXT',5,id,8,'$LOTNO',10,450010,20,1650005,1,label,
   1001,'LOT-DATA',1000,'Lot A',1000,'',1000,'Example,City,Region,Island',

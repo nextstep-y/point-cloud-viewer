@@ -70,6 +70,12 @@ export function railPanel(header,rail,t,zoom,invalidate){
     input.value=p.id;
     info.textContent=p.id+' · CH '+chainage(p.station)+'\nE '+p.xy[0].toFixed(3)+'   N '+p.xy[1].toFixed(3);
   }
+  function focus(p){
+    rail.selected=p;
+    rail.visible=checks.piers.checked=true;
+    if(p)describe(p);
+    else{input.value='';info.textContent='';}
+  }
   function locate(){
     const key=input.value.toUpperCase().trim().replace(/^P-?/,'');
     const p=rail.piers.find(item=>item.id.toUpperCase().replace(/^P-?/,'')===key);
@@ -77,21 +83,21 @@ export function railPanel(header,rail,t,zoom,invalidate){
       info.textContent=t('ไม่พบรหัสนี้ โปรดเลือกจากรายการ','Unknown ID. Choose from the list.');
       return;
     }
-    rail.selected=p;
-    rail.visible=checks.piers.checked=true;
-    describe(p);zoom(pierBox(p));
+    focus(p);zoom(pierBox(p));
   }
   if(rail.selected)describe(rail.selected);
   input.onfocus=()=>input.select();
   input.oninput=()=>{if(rail.piers.some(p=>p.id===input.value))locate();};
   root.querySelector('form').onsubmit=e=>{e.preventDefault();locate();};
   root.querySelector('.rail-fit').onclick=()=>zoom(rail.box);
+  return focus;
 }
 
 // Draw only on viewer invalidations. One screen-space overlay for all visible GIS layers.
 let canvas;
 export function drawPiers(viewport,camera,layers){
-  const active=layers.filter(l=>l.type==='gis'&&l.object.visible&&l.object.userData.gis.rail?.visible&&
+  const active=layers.filter(l=>l.type==='gis'&&l.object.visible&&
+    (l.object.userData.gis.rail?.visible||l.object.userData.gis.plotLines?.visible)&&
     l.object.userData.gis.normal.material.opacity>0);
   if(!active.length){
     if(canvas){canvas.remove();canvas=null;}
@@ -112,10 +118,10 @@ export function drawPiers(viewport,camera,layers){
   ctx.font='bold 12px sans-serif';
   ctx.textBaseline='middle';
   for(const {object} of active){
-    const {anchor,rail,normal}=object.userData.gis;
+    const {anchor,rail,normal,plots,plotLines,chosenPlot}=object.userData.gis;
     ctx.globalAlpha=normal.material.opacity;
     const visible=[];
-    for(const {xy,ids} of rail.groups){
+    for(const {xy,ids} of rail?.visible?rail.groups:[]){
       v.set(xy[0]-anchor.x,xy[1]-anchor.y,0).applyMatrix4(object.matrixWorld).project(camera);
       if(Math.abs(v.z)>1||Math.abs(v.x)>1||Math.abs(v.y)>1)continue;
       const x=(1+v.x)*w/2,y=(1-v.y)*h/2;
@@ -141,6 +147,25 @@ export function drawPiers(viewport,camera,layers){
       ctx.fillRect(left,y-10,width,20);
       ctx.fillStyle=selected?'#102127':'#fff';
       ctx.fillText(text,left+6,y);
+    }
+    if(plotLines?.visible){
+      const labels=[];
+      for(const p of plots){
+        v.set(p.xy[0]-anchor.x,p.xy[1]-anchor.y,0).applyMatrix4(object.matrixWorld).project(camera);
+        if(Math.abs(v.z)>1||Math.abs(v.x)>1||Math.abs(v.y)>1)continue;
+        labels.push({p,x:(1+v.x)*w/2,y:(1-v.y)*h/2});
+      }
+      ctx.textAlign='center';
+      for(const {p,x,y} of labels.sort((a,b)=>Number(b.p===chosenPlot)-Number(a.p===chosenPlot))){
+        const half=ctx.measureText(p.id).width/2+4;
+        if(p!==chosenPlot&&(labels.length>100||occupied.some(b=>Math.abs(b.y-y)<19&&x-half<b.right&&x+half>b.left)))continue;
+        occupied.push({left:x-half,right:x+half,y});
+        ctx.fillStyle=p.badge||(p===chosenPlot?'#ffed60':p.shape?'#f5efff':'#ffdbb8');
+        ctx.fillRect(x-half,y-8,2*half,16);
+        if(p===chosenPlot){ctx.strokeStyle='#302500';ctx.lineWidth=2;ctx.strokeRect(x-half,y-8,2*half,16);}
+        ctx.fillStyle='#34175c';ctx.fillText(p.id,x,y);
+      }
+      ctx.textAlign='left';
     }
   }
 }
