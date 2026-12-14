@@ -133,6 +133,16 @@ export function prepareDataset(data){
   if(data?.format!=='PNR-GIS-1'||data.projection!=='PRS92/03.Philippines-3'||data.units!==6||
     !data.records?.length||!Array.isArray(data.outlines))throw Error('Invalid PNR GIS file');
   const groups=new Map();
+  if(data.rail!=null){
+    const {piers,prow,pnr}=data.rail;
+    if(!Array.isArray(piers)||!piers.length||piers.some(p=>!xy(p?.xy)||!Number.isFinite(p.station)||
+      typeof p.id!=='string'||!p.id.trim())||new Set(piers.map(p=>p.id)).size!==piers.length)
+      throw Error('Invalid pier coordinates or IDs');
+    for(const lines of [prow,pnr]){
+      if(!Array.isArray(lines)||!lines.length||lines.some(l=>!Array.isArray(l?.points)||
+        l.points.length<2||!l.points.every(xy)))throw Error('Invalid ROW geometry');
+    }
+  }
   const parcels=data.records.map(r=>{
     if(!xy(r.labelPoint)||!Number.isFinite(r.sourceArea)||![r.handle,r.layer,r.label,r.lot,r.location,r.surveyLot].every(x=>typeof x==='string'))throw Error('Incomplete lot data: '+r.handle);
     const g=analyze(r.points), key=ringKey(g.ring),issues=[];

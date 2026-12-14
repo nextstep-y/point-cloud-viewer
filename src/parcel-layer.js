@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import {contains} from './parcel-data.js';
+import {addRail,railPanel} from './parcel-rail.js';
 import './parcel.css';
 
 function parse(file,progress){
@@ -48,6 +49,13 @@ export async function loadParcelLayer(file,progress){
     bounds.expandByPoint(new THREE.Vector3(w,s,0)).expandByPoint(new THREE.Vector3(e,n,0));
     p.search=[p.label,p.handle,p.lot,p.surveyLot,p.location].join(' ').toLowerCase();
   }
+  const rail=dataset.rail;
+  if(rail){
+    const point=new THREE.Vector3();
+    for(const p of rail.piers)bounds.expandByPoint(point.set(...p.xy,0));
+    for(const line of [...rail.prow,...rail.pnr])
+      for(const xy of line.points)bounds.expandByPoint(point.set(...xy,0));
+  }
   const anchor=bounds.getCenter(new THREE.Vector3());
   object.position.copy(anchor);
   const normal=graphic(object,'edge',0x008078,10), review=graphic(object,'edge',0xb44912,10);
@@ -57,6 +65,7 @@ export async function loadParcelLayer(file,progress){
   for(const r of outlines)edges(refs,r.points,r.closed,anchor);
   replace(cad,refs);cad.visible=false;
   const gis={dataset,parcels,query:'',filter:'all',active:null,cad,normal,review,fill,highlight,anchor};
+  if(rail)gis.rail=addRail(rail,object,anchor,edges);
   object.userData.gis=gis;
   filterParcels(gis);
   return {object,anchor,focusBox:bounds,type:'gis',count:parcels.length};
@@ -86,6 +95,7 @@ function filterParcels(gis){
 }
 
 export function setParcelOpacity(gis,value){
+  if(gis.rail)for(const line of [gis.rail.prow,gis.rail.pnr])line.material.opacity=value;
   for(const item of [gis.normal,gis.review,gis.cad,gis.highlight])item.material.opacity=value;
   gis.fill.material.opacity=value*.55;
 }
@@ -169,6 +179,7 @@ export function parcelPanel({panel,invalidate,zoom,download}){
     find('.parcel-zoom').onclick=()=>zoom(gis.active.box);
     find('.parcel-save').onclick=()=>download(new Blob([JSON.stringify(gis.dataset)],{type:'application/json'}),'PNR-North.pnrgis');
     cad.onchange=()=>{gis.cad.visible=cad.checked;invalidate();};
+    if(gis.rail)railPanel(find('.parcel-head'),gis.rail,t,zoom,invalidate);
     list();show(gis.active);
   }
   function pick(ray){

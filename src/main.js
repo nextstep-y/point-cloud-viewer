@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import {loadParcelLayer,parcelPanel,setParcelOpacity} from './parcel-layer.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import {drawPiers,pierBox} from './parcel-rail.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
 import { STLLoader } from 'three/addons/loaders/STLLoader.js';
@@ -257,7 +258,14 @@ $('#dropZone').addEventListener('drop', e => importFiles([...e.dataTransfer.file
 
 let renderRequested=false,rafId=0,contextLost=false;
 function invalidate(){if(renderRequested||contextLost||document.hidden)return;renderRequested=true;rafId=requestAnimationFrame(renderFrame)}
-function renderFrame(){renderRequested=false;if(contextLost||document.hidden)return;controls.update();skyDome.position.copy(camera.position);renderer.render(scene,pointEditor.viewCamera())}
+function renderFrame(){
+  renderRequested=false;
+  if(contextLost||document.hidden)return;
+  controls.update();skyDome.position.copy(camera.position);
+  const view=pointEditor.viewCamera();
+  renderer.render(scene,view);
+  drawPiers(viewport,view,state.layers);
+}
 function resize() { const { clientWidth:w, clientHeight:h } = viewport;if(!w||!h)return; renderer.setSize(w,h,false); camera.aspect=w/h; camera.updateProjectionMatrix();invalidate(); }
 new ResizeObserver(resize).observe(viewport);
 controls.addEventListener('change',invalidate);controls.addEventListener('start',invalidate);controls.addEventListener('end',invalidate);invalidate();
@@ -756,7 +764,11 @@ function addLayer(name,result){
   const layer={id:state.nextId++,name,type:result.type,object:result.object,anchor:result.anchor,ortho:result.ortho,sourceFile:result.sourceFile,classificationJob:result.classificationJob,surfaceDownload:result.surfaceDownload,count:result.count,totalCount:result.totalCount||result.count,skip:result.skip||1,elevation:0,colorMode:initialMode,isSurface:!!result.isSurface,surfaceName:result.surfaceName||'',surfaceDisplayMode:'solid',surfaceColor,sourceBox:rawBox.clone(),focusBox,focusTrimmed:!!result.focusTrimmed};
   if(layer.isSurface)allMaterials(layer.object,m=>m.color.set(surfaceColor));
   scene.add(layer.object); state.layers.push(layer); updateLayerTransform(layer); refreshOrthoLayers(); renderLayers(); selectLayer(layer.id); $('#welcome').hidden=true;
-  if(state.layers.length===1)fitLayer(layer);else analyzeCoordinateAlignment(layer,previousBox);
+  if(state.layers.length===1){
+    const pier=layer.object.userData.gis?.rail?.selected;
+    if(layer.type==='gis'&&pier)zoomParcel(layer,pierBox(pier));
+    else fitLayer(layer);
+  }else analyzeCoordinateAlignment(layer,previousBox);
   if(layer.type==='gis')selectWorkspaceTab($('#parcelTab'));
   invalidate();const notes=[];if(result.repairNote)notes.push(`ซ่อมอัตโนมัติ: ${result.repairNote}`);if(result.importNote)notes.push(`แปลงแกน: ${result.importNote}`);if(result.focusTrimmed)notes.push('โฟกัสเฉพาะขอบเขตงานหลัก (พบ outlier)');if(result.textureName)notes.push(`แสดงพื้นผิวด้วย Vertex Color · Texture: ${result.textureName}`);toast(`นำเข้า ${name} สำเร็จ${notes.length?' · '+notes.join(' · '):''}`);
 }

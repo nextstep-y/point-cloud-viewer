@@ -27,3 +27,13 @@
 #parcelPanel input[type=checkbox]{accent-color:#9577eb}
 #parcelPanel .parcel-save{background:#143d34;color:var(--mint)}
 .layer-icon.gis{color:#79dec7}
+.pier-labels{pointer-events:none;position:absolute;inset:0;width:100%;height:100%}
+.rail-controls{border-block:1px solid #31534c;margin:9px 0;padding:4px 0 10px}
+.rail-toggles,.rail-controls form{display:flex;gap:6px;justify-content:space-between}
+#parcelPanel .rail-toggles label{display:flex;gap:4px;align-items:center;color:#e1efed;cursor:pointer}
+#parcelPanel .rail-toggles label::after{content:'';width:14px;height:3px;background:var(--rail-color)}
+#parcelPanel .rail-toggles label:first-child::after{width:7px;height:7px;border-radius:50%}
+#parcelPanel .rail-toggles input{accent-color:var(--rail-color);margin:0}
+#parcelPanel .rail-controls button{width:auto;white-space:nowrap;flex:none}
+#parcelPanel .rail-controls input[type=search]{flex:1 1 0}
+.rail-controls output{display:block;white-space:pre-wrap;font-variant-numeric:tabular-nums;line-height:1.6;color:#f6d989}

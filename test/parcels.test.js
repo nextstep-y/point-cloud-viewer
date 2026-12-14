@@ -21,6 +21,13 @@ test('parcel import retains distinct DXF records, XY and flags without guessing 
   assert.equal(contains(a.ring,450010,1650005),true);
   assert.equal(contains(a.ring,450030,1650005),false);
   assert.throws(()=>prepareDataset({...data,units:1}));
+  const pier={id:'P-1L',station:500,xy:[450010,1650005]};
+  const rail={piers:[pier,{...pier,id:'P-1R'}],prow:outlines,pnr:outlines};
+  assert.deepEqual(prepareDataset({...data,rail}).parcels,[a,b]);
+  for(const invalid of [{piers:[pier,pier]},{piers:[{...pier,xy:[0,null]}]},
+    {pnr:[{points:[[0,0]]}]},{prow:[{points:[[0,0],[NaN,1]]}]}]){
+    assert.throws(()=>prepareDataset({...data,rail:{...rail,...invalid}}),/Invalid (pier|ROW)/);
+  }
   await assert.rejects(readParcels(new Blob([dxf.slice(0,-2).join('\n')])),/EOF/);
 });
 
